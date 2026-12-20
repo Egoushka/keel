@@ -164,9 +164,10 @@ Optional action fields: `summary`, `description`, `cwd` (relative, no `..`),
   `repo, tree, action name, command, toolchain, relevant environment, purity`.
 
 An action key is SHA-256 over RFC 8785 canonical JSON of:
-`action`, `command`, `cwd` (default `"."`), `environment` (declared map, `{}`
-when none), sorted `outputs`, `purity`, `repository` (the manifest `id`),
-sorted `toolchain`, and `tree`. The `tree` digest is SHA-256 over RFC 8785
+`action`, `command`, `cwd` (default `"."`), `environment` (reserved; `{}`
+in v1 until a declared environment map is standardized), sorted `outputs`,
+`purity`, `repository` (the manifest `id`), sorted `toolchain`, and `tree`. The
+`tree` digest is SHA-256 over RFC 8785
 canonical JSON of a sorted
 array of entries `{ "executable": bool, "hash": "sha256:<file bytes>",
 "path": "<POSIX relative path>", "size": <bytes> }` for every regular file
