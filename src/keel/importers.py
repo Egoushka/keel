@@ -86,16 +86,20 @@ def _identifier(name: str) -> str:
     return snake
 
 
-def _unique(base: str, taken: set[str]) -> str:
+def _unique(base: str, taken: set[str], separator: str = "_") -> str:
     if base not in taken:
         taken.add(base)
         return base
     index = 2
-    while f"{base}_{index}" in taken:
+    while f"{base}{separator}{index}" in taken:
         index += 1
-    value = f"{base}_{index}"
+    value = f"{base}{separator}{index}"
     taken.add(value)
     return value
+
+
+def _unique_type(base: str, taken: set[str]) -> str:
+    return _unique(base, taken, separator="")
 
 
 def _copy_schema(schema: Any) -> Any:
@@ -265,7 +269,7 @@ def import_openapi(
         base = _pascal(original)
         if base.lower() in PRIMITIVES:
             base += "Type"
-        keel_name = _unique(base, taken_type_names)
+        keel_name = _unique_type(base, taken_type_names)
         ref_names[original] = keel_name
     for original, schema in components.items():
         refs: set[str] = set()
@@ -342,7 +346,7 @@ def import_openapi(
                         required.append("body")
 
             if props:
-                input_type = _unique(pascal + "Input", taken_types)
+                input_type = _unique_type(pascal + "Input", taken_types)
                 input_schema: dict[str, Any] = {
                     "type": "object",
                     "additionalProperties": False,
@@ -375,7 +379,7 @@ def import_openapi(
                 tool_output = "json"
             else:
                 output_refs: set[str] = set()
-                output_type = _unique(pascal + "Output", taken_types)
+                output_type = _unique_type(pascal + "Output", taken_types)
                 output_converted = _convert_schema(output_schema, ref_names, output_refs)
                 types[output_type] = {
                     "schema": _attach_defs(output_converted, output_refs, converted_components)
@@ -471,14 +475,14 @@ def import_mcp(
         pascal = _pascal(remote_name)
         input_schema = entry.get("inputSchema")
         if isinstance(input_schema, dict) and input_schema:
-            input_type = _unique(pascal + "Input", taken_types)
+            input_type = _unique_type(pascal + "Input", taken_types)
             types[input_type] = {"schema": _convert_schema(input_schema, {})}
             tool_input: Any = input_type
         else:
             tool_input = "json"
         output_schema = entry.get("outputSchema")
         if isinstance(output_schema, dict) and output_schema:
-            output_type = _unique(pascal + "Output", taken_types)
+            output_type = _unique_type(pascal + "Output", taken_types)
             types[output_type] = {"schema": _convert_schema(output_schema, {})}
             tool_output: Any = output_type
         else:

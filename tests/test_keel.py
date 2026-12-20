@@ -286,6 +286,65 @@ class ImporterTests(unittest.TestCase):
         self.assertIn("post", exported["paths"]["/scan"])
         self.assertIn("/items/{id}", exported["paths"])
 
+    def test_openapi_generated_type_names_are_valid_on_collision(self) -> None:
+        document = {
+            "openapi": "3.1.0",
+            "info": {"title": "Collision API", "version": "0.1.0"},
+            "components": {
+                "schemas": {
+                    "Form.Fields_1": {
+                        "type": "object",
+                        "properties": {"value": {"type": "string"}},
+                    },
+                    "ThingCreateInput": {
+                        "type": "object",
+                        "properties": {"name": {"type": "string"}},
+                    },
+                }
+            },
+            "paths": {
+                "/thing": {
+                    "post": {
+                        "operationId": "thing.create",
+                        "summary": "Create a thing.",
+                        "requestBody": {
+                            "required": True,
+                            "content": {
+                                "application/json": {
+                                    "schema": {
+                                        "type": "object",
+                                        "required": ["name"],
+                                        "properties": {"name": {"type": "string"}},
+                                    }
+                                }
+                            },
+                        },
+                        "responses": {
+                            "200": {
+                                "description": "ok",
+                                "content": {
+                                    "application/json": {
+                                        "schema": {
+                                            "type": "object",
+                                            "properties": {"ok": {"type": "boolean"}},
+                                        }
+                                    }
+                                },
+                            }
+                        },
+                    }
+                }
+            },
+        }
+        manifest = import_openapi(document, name="collision_api")
+        self.assertEqual(validate_manifest(manifest), [])
+        self.assertIn("FormFields1", manifest["types"])
+        for name in manifest["types"]:
+            self.assertRegex(name, r"^[A-Z][A-Za-z0-9]*$")
+        tool = manifest["tools"][0]
+        self.assertIn(tool["input"], manifest["types"])
+        self.assertIn(tool["output"], manifest["types"])
+
     def test_mcp_import(self) -> None:
         document = {
             "tools": [
