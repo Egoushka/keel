@@ -1,6 +1,6 @@
 [
   {
-    "code": "KEEL_TYPE_MISMATCH",
+    "code": "keel.type_mismatch",
     "severity": "error",
     "message": "expected ScanInput, found bare string",
     "file": "src/scan.ts",

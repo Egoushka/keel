@@ -114,7 +114,7 @@ or file ownership map behind MCP/LSP, but the core keys stay stable.
 5. Successful proof records are keyed by content and reused by later agents.
 
 A typed hole is part of the generated scaffold, not an error in the contract.
-A scaffold may throw/panic with code `KEEL_HOLE` and the missing symbol; codegen
+A scaffold may throw/panic with code `keel.hole` and the missing symbol; codegen
 tracks holes per manifest digest until implementation files define them.
 
 ## 5. Structured diagnostics
@@ -124,7 +124,7 @@ Agents get JSON records, not raw logs. Every diagnostic conforms to
 
 ```
 {
-  "code": "KEEL_TYPE_MISMATCH",
+  "code": "keel.type_mismatch",
   "severity": "error",
   "message": "expected ScanInput, found bare string",
   "file": "src/scan.ts",
