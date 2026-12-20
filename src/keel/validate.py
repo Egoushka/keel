@@ -45,6 +45,10 @@ TOOLCHAIN_RE = re.compile(r"^[A-Za-z0-9_.+-]+@\S+$")
 KEY_RE = re.compile(r"^[A-Za-z0-9_-]{43}$")
 SIG_RE = re.compile(r"^[A-Za-z0-9_-]{86}$")
 METHOD_RE = re.compile(r"^(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)$")
+SECRET_NAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9._-]{0,127}$")
+HEADER_NAME_RE = re.compile(r"^[!#$%&'*+.^_`|~0-9A-Za-z-]+$")
+STATUS_KEY_RE = re.compile(r"^(?:[1-5]xx|default)$")
+PLACEHOLDER_RE = re.compile(r"\{([^{}]+)\}")
 
 
 class Validator:
@@ -93,6 +97,7 @@ class Validator:
             "artifacts",
             "capabilities",
             "agent",
+            "policy",
             "provenance",
         }
         self.check_keys(m, allowed, "")
@@ -129,6 +134,7 @@ class Validator:
         self.check_tools()
         self.check_actions()
         self.check_artifacts()
+        self.check_policy()
         self.check_agent()
         self.check_provenance()
 
@@ -277,7 +283,7 @@ class Validator:
             if "errors" in tool:
                 self.check_errors(tool["errors"], f"{path}.errors")
             if "bindings" in tool:
-                self.check_bindings(tool["bindings"], f"{path}.bindings")
+                self.check_bindings(tool["bindings"], f"{path}.bindings", tool)
             if "examples" in tool:
                 self.check_examples(tool["examples"], f"{path}.examples")
 
@@ -300,7 +306,123 @@ class Validator:
             if "retryable" in item and not isinstance(item["retryable"], bool):
                 self.err(f"{item_path}.retryable", "must be a boolean")
 
-    def check_bindings(self, bindings: Any, path: str) -> None:
+    def _type_ref_properties(self, type_ref: Any) -> set[str] | None:
+        schema: Any = None
+        if isinstance(type_ref, str) and type_ref in self.m.get("types", {}):
+            definition = self.m["types"][type_ref]
+            if isinstance(definition, dict):
+                schema = definition.get("schema")
+        elif isinstance(type_ref, dict):
+            schema = type_ref
+        if not isinstance(schema, dict):
+            return None
+        props = schema.get("properties")
+        if not isinstance(props, dict):
+            return None
+        return set(props.keys())
+
+    def check_binding_http(self, binding: dict[str, Any], item_path: str, tool: dict[str, Any] | None) -> None:
+        self.check_keys(
+            binding,
+            {"kind", "method", "url", "operationId", "openapi", "parameters", "body", "streaming"},
+            item_path,
+        )
+        method = binding.get("method")
+        if not isinstance(method, str) or not METHOD_RE.match(method):
+            self.err(f"{item_path}.method", "must be an HTTP method")
+        url = binding.get("url")
+        if not isinstance(url, str) or not url:
+            self.err(f"{item_path}.url", "must be a non-empty string")
+        for key in ("operationId", "openapi"):
+            if key in binding and (not isinstance(binding[key], str) or not binding[key]):
+                self.err(f"{item_path}.{key}", "must be a non-empty string")
+        input_props = self._type_ref_properties(tool.get("input")) if tool else None
+        placeholders = set(PLACEHOLDER_RE.findall(url)) if isinstance(url, str) else set()
+
+        path_names: set[str] = set()
+        param_fields: set[str] = set()
+        if "parameters" in binding:
+            parameters = binding["parameters"]
+            if not isinstance(parameters, list):
+                self.err(f"{item_path}.parameters", "must be an array")
+            else:
+                seen_params: set[tuple[str, str]] = set()
+                for index, parameter in enumerate(parameters):
+                    p_path = f"{item_path}.parameters[{index}]"
+                    if not isinstance(parameter, dict):
+                        self.err(p_path, "must be an object")
+                        continue
+                    self.check_keys(parameter, {"in", "name", "field", "style", "explode"}, p_path)
+                    location = parameter.get("in")
+                    if location not in {"path", "query", "header", "cookie"}:
+                        self.err(f"{p_path}.in", "must be path, query, header, or cookie")
+                    name = parameter.get("name")
+                    if not isinstance(name, str) or not name:
+                        self.err(f"{p_path}.name", "must be a non-empty string")
+                        name = None
+                    field = parameter.get("field", name)
+                    if not isinstance(field, str) or not field:
+                        self.err(f"{p_path}.field", "must be a non-empty string")
+                        field = None
+                    if name is not None and location is not None:
+                        pair = (str(location), name)
+                        if pair in seen_params:
+                            self.err(p_path, f"duplicate {location} parameter {name!r}")
+                        seen_params.add(pair)
+                    if field is not None:
+                        param_fields.add(field)
+                        if input_props is not None and field not in input_props:
+                            self.err(f"{p_path}.field", f"input has no property {field!r}")
+                    if location == "path" and name is not None:
+                        path_names.add(name)
+                    if location == "query":
+                        if "style" in parameter and parameter["style"] not in {"form", "deepObject"}:
+                            self.err(f"{p_path}.style", "must be form or deepObject")
+                        if "explode" in parameter and not isinstance(parameter["explode"], bool):
+                            self.err(f"{p_path}.explode", "must be a boolean")
+                    else:
+                        if "style" in parameter:
+                            self.err(f"{p_path}.style", "only query parameters carry a style")
+                        if "explode" in parameter:
+                            self.err(f"{p_path}.explode", "only query parameters carry explode")
+            if "parameters" in binding:
+                for placeholder in sorted(placeholders):
+                    if placeholder not in path_names:
+                        self.err(f"{item_path}.url", f"placeholder {{{placeholder}}} has no path parameter")
+                for path_name in sorted(path_names):
+                    if path_name not in placeholders:
+                        self.err(f"{item_path}.parameters", f"path parameter {path_name!r} is not in the URL")
+
+        if "body" in binding:
+            body = binding["body"]
+            if not isinstance(body, dict):
+                self.err(f"{item_path}.body", "must be an object")
+            else:
+                self.check_keys(body, {"mode", "field"}, f"{item_path}.body")
+                mode = body.get("mode")
+                if mode not in {"none", "json"}:
+                    self.err(f"{item_path}.body.mode", "must be none or json")
+                if "field" in body:
+                    field = body["field"]
+                    if mode == "none":
+                        self.err(f"{item_path}.body.field", "field is only valid when mode is json")
+                    if not isinstance(field, str) or not field:
+                        self.err(f"{item_path}.body.field", "must be a non-empty string")
+                    elif input_props is not None and field not in input_props:
+                        self.err(f"{item_path}.body.field", f"input has no property {field!r}")
+                    else:
+                        param_fields.add(field)
+
+        if "streaming" in binding:
+            streaming = binding["streaming"]
+            if not isinstance(streaming, dict):
+                self.err(f"{item_path}.streaming", "must be an object")
+            else:
+                self.check_keys(streaming, {"kind"}, f"{item_path}.streaming")
+                if streaming.get("kind") != "sse":
+                    self.err(f"{item_path}.streaming.kind", "must be sse")
+
+    def check_bindings(self, bindings: Any, path: str, tool: dict[str, Any] | None = None) -> None:
         if not isinstance(bindings, list):
             self.err(path, "must be an array")
             return
@@ -318,15 +440,7 @@ class Validator:
                 if "inputMode" in binding and binding["inputMode"] not in {"stdin-json", "arg-json", "file-json"}:
                     self.err(f"{item_path}.inputMode", "unknown input mode")
             elif kind == "http":
-                self.check_keys(binding, {"kind", "method", "url", "operationId", "openapi"}, item_path)
-                method = binding.get("method")
-                if not isinstance(method, str) or not METHOD_RE.match(method):
-                    self.err(f"{item_path}.method", "must be an HTTP method")
-                if not isinstance(binding.get("url"), str) or not binding["url"]:
-                    self.err(f"{item_path}.url", "must be a non-empty string")
-                for key in ("operationId", "openapi"):
-                    if key in binding and (not isinstance(binding[key], str) or not binding[key]):
-                        self.err(f"{item_path}.{key}", "must be a non-empty string")
+                self.check_binding_http(binding, item_path, tool)
             elif kind == "mcp":
                 self.check_keys(binding, {"kind", "tool"}, item_path)
                 if not isinstance(binding.get("tool"), str) or not binding["tool"]:
@@ -461,6 +575,173 @@ class Validator:
                     self.err(f"{path}.producedBy", f"unknown tool or action {producer!r}")
             if "path" in artifact:
                 self.check_relative_path(artifact["path"], f"{path}.path")
+
+    def check_policy(self) -> None:
+        policy = self.m.get("policy")
+        if policy is None:
+            return
+        if not isinstance(policy, dict):
+            self.err("policy", "must be an object")
+            return
+        self.check_keys(policy, {"http"}, "policy")
+        if "http" not in policy:
+            return
+        http = policy["http"]
+        if not isinstance(http, dict):
+            self.err("policy.http", "must be an object")
+            return
+        self.check_keys(http, {"timeoutMs", "auth", "retry", "errorMap", "allowTools"}, "policy.http")
+        if "timeoutMs" in http:
+            value = http["timeoutMs"]
+            if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+                self.err("policy.http.timeoutMs", "must be a positive integer")
+        if "auth" in http:
+            self.check_http_auth(http["auth"])
+        if "retry" in http:
+            self.check_http_retry(http["retry"])
+        if "errorMap" in http:
+            self.check_http_error_map(http["errorMap"])
+        if "allowTools" in http:
+            allow = http["allowTools"]
+            if (
+                not isinstance(allow, list)
+                or not allow
+                or not all(isinstance(value, str) and value for value in allow)
+            ):
+                self.err("policy.http.allowTools", "must be a non-empty array of tool names")
+            else:
+                if len(set(allow)) != len(allow):
+                    self.err("policy.http.allowTools", "must not contain duplicates")
+                for index, name in enumerate(allow):
+                    if name not in self.tool_names:
+                        self.err(f"policy.http.allowTools[{index}]", f"unknown tool {name!r}")
+                    else:
+                        has_http = False
+                        for tool in self.m.get("tools", []):
+                            if isinstance(tool, dict) and tool.get("name") == name:
+                                has_http = any(
+                                    isinstance(binding, dict) and binding.get("kind") == "http"
+                                    for binding in tool.get("bindings", []) or []
+                                )
+                                break
+                        if not has_http:
+                            self.err(
+                                f"policy.http.allowTools[{index}]",
+                                f"tool {name!r} has no HTTP binding",
+                            )
+
+    def check_http_auth(self, auth: Any) -> None:
+        if not isinstance(auth, dict):
+            self.err("policy.http.auth", "must be an object")
+            return
+        self.check_keys(
+            auth, {"kind", "secret", "username", "header", "prefix"}, "policy.http.auth"
+        )
+        kind = auth.get("kind")
+        if kind not in {"bearer", "basic", "header"}:
+            self.err("policy.http.auth.kind", "must be bearer, basic, or header")
+        secret = auth.get("secret")
+        if not isinstance(secret, str) or not SECRET_NAME_RE.match(secret):
+            self.err(
+                "policy.http.auth.secret",
+                "must be a logical secret-store name, never a secret value",
+            )
+        if kind == "basic":
+            username = auth.get("username")
+            if not isinstance(username, str) or not username:
+                self.err("policy.http.auth.username", "required for basic auth")
+        elif "username" in auth:
+            self.err("policy.http.auth.username", "only valid for basic auth")
+        if kind == "header":
+            header = auth.get("header")
+            if not isinstance(header, str) or not HEADER_NAME_RE.match(header):
+                self.err("policy.http.auth.header", "required for header auth")
+            if "prefix" in auth and not isinstance(auth["prefix"], str):
+                self.err("policy.http.auth.prefix", "must be a string")
+        else:
+            if "header" in auth:
+                self.err("policy.http.auth.header", "only valid for header auth")
+            if "prefix" in auth:
+                self.err("policy.http.auth.prefix", "only valid for header auth")
+
+    def check_http_retry(self, retry: Any) -> None:
+        if not isinstance(retry, dict):
+            self.err("policy.http.retry", "must be an object")
+            return
+        self.check_keys(
+            retry,
+            {"maxAttempts", "backoffMs", "maxBackoffMs", "retryOnStatuses", "retryUnsafe"},
+            "policy.http.retry",
+        )
+        max_attempts = retry.get("maxAttempts")
+        if (
+            isinstance(max_attempts, bool)
+            or not isinstance(max_attempts, int)
+            or not (1 <= max_attempts <= 10)
+        ):
+            self.err("policy.http.retry.maxAttempts", "must be an integer from 1 to 10")
+        backoff: int | None = None
+        max_backoff: int | None = None
+        if "backoffMs" in retry:
+            value = retry["backoffMs"]
+            if isinstance(value, bool) or not isinstance(value, int) or not (0 <= value <= 600000):
+                self.err("policy.http.retry.backoffMs", "must be an integer from 0 to 600000")
+            else:
+                backoff = value
+        if "maxBackoffMs" in retry:
+            value = retry["maxBackoffMs"]
+            if isinstance(value, bool) or not isinstance(value, int) or not (0 <= value <= 600000):
+                self.err("policy.http.retry.maxBackoffMs", "must be an integer from 0 to 600000")
+            else:
+                max_backoff = value
+        if backoff is not None and max_backoff is not None and max_backoff < backoff:
+            self.err("policy.http.retry.maxBackoffMs", "must not be less than backoffMs")
+        if "retryOnStatuses" in retry:
+            statuses = retry["retryOnStatuses"]
+            if (
+                not isinstance(statuses, list)
+                or not all(
+                    isinstance(value, int)
+                    and not isinstance(value, bool)
+                    and 100 <= value <= 599
+                    for value in statuses
+                )
+            ):
+                self.err("policy.http.retry.retryOnStatuses", "must be HTTP status codes 100..599")
+            elif len(set(statuses)) != len(statuses):
+                self.err("policy.http.retry.retryOnStatuses", "must not contain duplicates")
+        if "retryUnsafe" in retry and not isinstance(retry["retryUnsafe"], bool):
+            self.err("policy.http.retry.retryUnsafe", "must be a boolean")
+
+    def check_http_error_map(self, entries: Any) -> None:
+        if not isinstance(entries, list):
+            self.err("policy.http.errorMap", "must be an array")
+            return
+        seen: set[str] = set()
+        for index, entry in enumerate(entries):
+            path = f"policy.http.errorMap[{index}]"
+            if not isinstance(entry, dict):
+                self.err(path, "must be an object")
+                continue
+            self.check_keys(entry, {"status", "code", "retryable"}, path)
+            status = entry.get("status")
+            valid_status = (
+                isinstance(status, int)
+                and not isinstance(status, bool)
+                and 100 <= status <= 599
+            ) or (isinstance(status, str) and bool(STATUS_KEY_RE.match(status)))
+            if not valid_status:
+                self.err(f"{path}.status", "must be an HTTP status code, 4xx..5xx, or default")
+            else:
+                key = str(status)
+                if key in seen:
+                    self.err(f"{path}.status", f"duplicate mapping for {key!r}")
+                seen.add(key)
+            code = entry.get("code")
+            if not isinstance(code, str) or not DOTTED_RE.match(code):
+                self.err(f"{path}.code", "must be a lowercase dotted identifier")
+            if "retryable" in entry and not isinstance(entry["retryable"], bool):
+                self.err(f"{path}.retryable", "must be a boolean")
 
     def check_agent(self) -> None:
         agent = self.m.get("agent")

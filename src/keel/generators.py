@@ -8,6 +8,8 @@ import re
 from typing import Any
 
 from .canonical import canonical_json
+from .client_code import gen_python_client as render_python_client
+from .client_code import gen_typescript_client as render_typescript_client
 from .ir import GENERATOR_ID, GENERATOR_VERSION, build_ir, ir_digest
 
 LANGUAGES = ("typescript", "python", "rust", "csharp", "go")
@@ -871,7 +873,7 @@ def _py_method(name: str) -> str:
     return value
 
 
-def gen_typescript_client(ir: dict[str, Any], ir_hash: str) -> str:
+def _named_refs(ir: dict[str, Any]) -> list[str]:
     named_refs: set[str] = set()
     for tool in ir["tools"]:
         for key in ("input", "output"):
@@ -880,119 +882,69 @@ def gen_typescript_client(ir: dict[str, Any], ir_hash: str) -> str:
                 named_refs.add(ref)
             elif isinstance(ref, dict):
                 _collect_refs(ref, named_refs)
-    lines = [_header(ir_hash).rstrip(), "", "/* eslint-disable */", ""]
-    if named_refs:
-        lines.append(
-            "import type { "
-            + ", ".join(sorted(named_refs))
-            + ' } from "./types";'
-        )
-        lines.append("")
-    lines.extend(
-        [
-            "export interface KeelTransport {",
-            "  call(tool: string, input: unknown): Promise<unknown>;",
-            "}",
-            "",
-            "export interface KeelBinding {",
-            "  readonly kind: string;",
-            "  readonly [key: string]: unknown;",
-            "}",
-            "",
-        ]
+    return sorted(named_refs)
+
+
+def _unique_method(base: str, used: set[str]) -> str:
+    value = base
+    if value in used:
+        index = 2
+        while f"{base}_{index}" in used:
+            index += 1
+        value = f"{base}_{index}"
+    used.add(value)
+    return value
+
+
+def _streaming_tool(tool: dict[str, Any]) -> bool:
+    return any(
+        isinstance(binding, dict)
+        and binding.get("kind") == "http"
+        and isinstance(binding.get("streaming"), dict)
+        for binding in tool.get("bindings", []) or []
     )
+
+
+def _http_policy(ir: dict[str, Any]) -> dict[str, Any]:
+    policy = ir.get("policy")
+    if not isinstance(policy, dict):
+        return {}
+    http = policy.get("http")
+    return http if isinstance(http, dict) else {}
+
+
+def gen_typescript_client(ir: dict[str, Any], ir_hash: str) -> str:
     used_methods: set[str] = set()
-    methods: list[str] = []
-    bindings_map: list[str] = []
+    tools: list[dict[str, Any]] = []
     for tool in ir["tools"]:
-        name = tool["name"]
-        method = _ts_method(name)
-        if method in used_methods:
-            index = 2
-            while f"{method}_{index}" in used_methods:
-                index += 1
-            method = f"{method}_{index}"
-        used_methods.add(method)
-        input_type = _ts_ref(ir, tool.get("input"))
-        output_type = _ts_ref(ir, tool.get("output"))
-        methods.extend(
-            [
-                f"  /** {tool.get('summary', '')} */",
-                f"  async {method}(input: {input_type}): Promise<{output_type}> {{",
-                f'    return (await this.transport.call("{name}", input)) as {output_type};',
-                "  }",
-                "",
-            ]
-        )
-        binding_values = ", ".join(_json_literal(binding) for binding in tool.get("bindings", []))
-        bindings_map.append(f'  "{name}": [{binding_values}],')
-    lines.extend(
-        [
-            "export const toolBindings: Readonly<Record<string, readonly KeelBinding[]>> = {",
-            *bindings_map,
-            "};",
-            "",
-            "export class KeelClient {",
-            "  constructor(private readonly transport: KeelTransport) {}",
-            "",
-            *methods,
-            "}",
-            "",
-        ]
+        entry = {
+            "name": tool["name"],
+            "summary": tool.get("summary", ""),
+            "method": _unique_method(_ts_method(tool["name"]), used_methods),
+            "input_type": _ts_ref(ir, tool.get("input")),
+            "output_type": _ts_ref(ir, tool.get("output")),
+            "stream_method": None,
+        }
+        tools.append(entry)
+    for tool, entry in zip(ir["tools"], tools):
+        if _streaming_tool(tool):
+            entry["stream_method"] = _unique_method(str(entry["method"]) + "_stream", used_methods)
+    bindings = {tool["name"]: tool.get("bindings", []) for tool in ir["tools"]}
+    idempotent = {tool["name"]: bool(tool.get("idempotent")) for tool in ir["tools"]}
+    return render_typescript_client(
+        header=_header(ir_hash),
+        named_refs=_named_refs(ir),
+        tools=tools,
+        bindings=bindings,
+        idempotent=idempotent,
+        http_policy=_http_policy(ir),
     )
-    return "\n".join(lines).rstrip() + "\n"
 
 
 def gen_python_client(ir: dict[str, Any], ir_hash: str) -> str:
-    named_refs: set[str] = set()
-    for tool in ir["tools"]:
-        for key in ("input", "output"):
-            ref = tool.get(key)
-            if isinstance(ref, str) and ref in ir["types"]:
-                named_refs.add(ref)
-            elif isinstance(ref, dict):
-                _collect_refs(ref, named_refs)
-    lines = [
-        _header(ir_hash, "#").rstrip(),
-        "",
-        "from __future__ import annotations",
-        "",
-        "from typing import Any, Protocol",
-        "",
-    ]
-    if named_refs:
-        lines.extend(
-            [
-                "try:",
-                "    from .keel_types import " + ", ".join(sorted(named_refs)),
-                "except ImportError:  # standalone module import",
-                "    from keel_types import " + ", ".join(sorted(named_refs)),
-                "",
-            ]
-        )
-    lines.extend(
-        [
-            "",
-            "class KeelTransport(Protocol):",
-            "    def call(self, tool: str, data: dict[str, Any]) -> Any: ...",
-            "",
-            "",
-            "class KeelClient:",
-            "    def __init__(self, transport: KeelTransport) -> None:",
-            "        self.transport = transport",
-            "",
-        ]
-    )
     used_methods: set[str] = set()
+    tools: list[dict[str, Any]] = []
     for tool in ir["tools"]:
-        name = tool["name"]
-        method = _py_method(name)
-        if method in used_methods:
-            index = 2
-            while f"{method}_{index}" in used_methods:
-                index += 1
-            method = f"{method}_{index}"
-        used_methods.add(method)
         input_ref = tool.get("input")
         output_ref = tool.get("output")
         if isinstance(input_ref, str) and input_ref in ir["types"]:
@@ -1003,25 +955,27 @@ def gen_python_client(ir: dict[str, Any], ir_hash: str) -> str:
             output_type = output_ref
         else:
             output_type = py_type(ir, _schema_for_ref(ir, output_ref))
-        lines.extend(
-            [
-                f"    def {method}(self, data: {input_type}) -> {output_type}:",
-                f"        return self.transport.call({name!r}, data)",
-                "",
-            ]
-        )
-    lines.extend(
-        [
-            "BINDINGS: dict[str, list[dict[str, Any]]] = {",
-            *[
-                f"    {tool['name']!r}: {tool.get('bindings', [])!r},"
-                for tool in ir["tools"]
-            ],
-            "}",
-            "",
-        ]
+        entry = {
+            "name": tool["name"],
+            "method": _unique_method(_py_method(tool["name"]), used_methods),
+            "input_type": input_type,
+            "output_type": output_type,
+            "stream_method": None,
+        }
+        tools.append(entry)
+    for tool, entry in zip(ir["tools"], tools):
+        if _streaming_tool(tool):
+            entry["stream_method"] = _unique_method(str(entry["method"]) + "_stream", used_methods)
+    bindings = {tool["name"]: tool.get("bindings", []) for tool in ir["tools"]}
+    idempotent = {tool["name"]: bool(tool.get("idempotent")) for tool in ir["tools"]}
+    return render_python_client(
+        header=_header(ir_hash, "#"),
+        named_refs=_named_refs(ir),
+        tools=tools,
+        bindings=bindings,
+        idempotent=idempotent,
+        http_policy=_http_policy(ir),
     )
-    return "\n".join(lines).rstrip() + "\n"
 
 
 # --- Mocks, tests, docs ---------------------------------------------------
@@ -1529,11 +1483,29 @@ def gen_docs(ir: dict[str, Any], ir_hash: str) -> tuple[str, str]:
         f"- version: `{ir['version']}`",
         f"- manifest digest: `{ir['manifest']}`",
         "",
-        "## Tools",
-        "",
-        "| Tool | Input | Output | Purity | Effects | Requires |",
-        "|---|---|---|---|---|---|",
     ]
+    http_policy = _http_policy(ir)
+    if http_policy:
+        lines.extend(
+            [
+                "## HTTP policy",
+                "",
+                "The generated HTTP client applies this policy. Secrets are logical names resolved by the host.",
+                "",
+                "```json",
+                json.dumps(http_policy, indent=2, ensure_ascii=False, sort_keys=True),
+                "```",
+                "",
+            ]
+        )
+    lines.extend(
+        [
+            "## Tools",
+            "",
+            "| Tool | Input | Output | Purity | Effects | Requires |",
+            "|---|---|---|---|---|---|",
+        ]
+    )
     for tool in ir["tools"]:
         lines.append(
             "| `{}` | `{}` | `{}` | {} | {} | {} |".format(

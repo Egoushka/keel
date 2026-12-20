@@ -1,14 +1,19 @@
 from __future__ import annotations
 
+import base64
 import copy
+import importlib.util
 import io
 import json
 import re
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
+import urllib.parse
 from contextlib import redirect_stdout
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -78,6 +83,89 @@ class ValidatorTests(unittest.TestCase):
             conformance(scanner)["levels"], ["core", "bound", "cached", "governed"]
         )
         self.assertEqual(conformance(scanner)["highest"], "governed")
+
+    def test_http_policy_and_binding_validation(self) -> None:
+        manifest = copy.deepcopy(load_example("scanner.keel.json"))
+        manifest["policy"] = {
+            "http": {
+                "timeoutMs": 5000,
+                "auth": {"kind": "bearer", "secret": "example.api_token"},
+                "retry": {
+                    "maxAttempts": 3,
+                    "backoffMs": 50,
+                    "maxBackoffMs": 2000,
+                    "retryOnStatuses": [429, 503],
+                    "retryUnsafe": False,
+                },
+                "errorMap": [
+                    {"status": 422, "code": "scan.invalid", "retryable": False},
+                    {"status": "5xx", "code": "scan.unavailable"},
+                    {"status": "default", "code": "scan.error"},
+                ],
+                "allowTools": ["scan_diff"],
+            }
+        }
+        self.assertEqual(validate_manifest(manifest), [])
+
+        base = load_example("scanner.keel.json")
+        cases: list[dict] = []
+
+        def add_policy(http: dict) -> None:
+            case = copy.deepcopy(base)
+            case["policy"] = {"http": http}
+            cases.append(case)
+
+        add_policy({"auth": {"kind": "bearer", "secret": "not a name!"}})
+        add_policy({"auth": {"kind": "basic", "secret": "example.token"}})
+        add_policy({"auth": {"kind": "header", "secret": "example.token"}})
+        add_policy({"retry": {"maxAttempts": 0}})
+        add_policy({"retry": {"maxAttempts": 2, "backoffMs": 20, "maxBackoffMs": 10}})
+        add_policy({"retry": {"maxAttempts": 2, "retryOnStatuses": [503, 503]}})
+        add_policy({"errorMap": [{"status": 422, "code": "bad code"}]})
+        add_policy(
+            {
+                "errorMap": [
+                    {"status": 422, "code": "scan.bad"},
+                    {"status": 422, "code": "scan.other"},
+                ]
+            }
+        )
+        add_policy({"allowTools": []})
+        add_policy({"allowTools": ["missing"]})
+
+        no_http = copy.deepcopy(base)
+        tool = copy.deepcopy(no_http["tools"][0])
+        tool["name"] = "scan_local"
+        tool["bindings"] = [{"kind": "cli", "command": ["scanner", "scan"]}]
+        no_http["tools"].append(tool)
+        no_http["policy"] = {"http": {"allowTools": ["scan_local"]}}
+        cases.append(no_http)
+
+        def add_binding(binding_change: dict) -> None:
+            case = copy.deepcopy(base)
+            case["tools"][0]["bindings"][-1].update(binding_change)
+            cases.append(case)
+
+        add_binding(
+            {"url": "/scan/{id}", "parameters": [{"in": "query", "name": "q", "field": "diff"}]}
+        )
+        add_binding(
+            {
+                "url": "/scan",
+                "parameters": [
+                    {"in": "header", "name": "X-Diff", "field": "diff", "style": "form"}
+                ],
+            }
+        )
+        add_binding(
+            {"url": "/scan", "parameters": [{"in": "query", "name": "q", "field": "missing"}]}
+        )
+        add_binding({"body": {"mode": "json", "field": "missing"}})
+        add_binding({"body": {"mode": "none", "field": "diff"}})
+        add_binding({"streaming": {"kind": "ndjson"}})
+        for index, case in enumerate(cases):
+            with self.subTest(case=index):
+                self.assertTrue(validate_manifest(case))
 
     def test_rejections(self) -> None:
         base = load_example("scanner.keel.json")
@@ -345,6 +433,234 @@ class ImporterTests(unittest.TestCase):
         self.assertIn(tool["input"], manifest["types"])
         self.assertIn(tool["output"], manifest["types"])
 
+    def test_openapi_allowlist_and_http_metadata(self) -> None:
+        document = {
+            "openapi": "3.1.0",
+            "info": {"title": "Meta API", "version": "1.0.0", "description": "Metadata test."},
+            "components": {
+                "parameters": {
+                    "ItemId": {
+                        "name": "item_id",
+                        "in": "path",
+                        "required": True,
+                        "schema": {"type": "string"},
+                    }
+                },
+                "requestBodies": {
+                    "ItemBody": {
+                        "required": True,
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "required": ["name"],
+                                    "properties": {"name": {"type": "string"}},
+                                }
+                            }
+                        },
+                    }
+                },
+            },
+            "paths": {
+                "/items/{item_id}": {
+                    "parameters": [{"$ref": "#/components/parameters/ItemId"}],
+                    "get": {
+                        "operationId": "items.get",
+                        "summary": "Get an item.",
+                        "parameters": [
+                            {
+                                "in": "query",
+                                "name": "filter",
+                                "style": "deepObject",
+                                "explode": True,
+                                "schema": {"type": "object"},
+                            },
+                            {
+                                "in": "header",
+                                "name": "X-Trace",
+                                "schema": {"type": "string"},
+                            },
+                            {
+                                "in": "cookie",
+                                "name": "session",
+                                "schema": {"type": "string"},
+                            },
+                        ],
+                        "responses": {
+                            "200": {
+                                "description": "ok",
+                                "content": {
+                                    "application/json": {
+                                        "schema": {
+                                            "type": "object",
+                                            "required": ["id"],
+                                            "properties": {
+                                                "id": {"type": "string"},
+                                                "name": {"type": "string"},
+                                            },
+                                        }
+                                    }
+                                },
+                            }
+                        },
+                    },
+                    "put": {
+                        "operationId": "items.put",
+                        "summary": "Replace an item.",
+                        "requestBody": {"$ref": "#/components/requestBodies/ItemBody"},
+                        "responses": {
+                            "200": {
+                                "description": "ok",
+                                "content": {
+                                    "application/json": {
+                                        "schema": {
+                                            "type": "object",
+                                            "properties": {"id": {"type": "string"}},
+                                        }
+                                    }
+                                },
+                            }
+                        },
+                    },
+                },
+                "/collide/{value}": {
+                    "post": {
+                        "operationId": "collide.put",
+                        "summary": "Collide body and path names.",
+                        "parameters": [
+                            {
+                                "in": "path",
+                                "name": "value",
+                                "required": True,
+                                "schema": {"type": "string"},
+                            }
+                        ],
+                        "requestBody": {
+                            "required": True,
+                            "content": {
+                                "application/json": {
+                                    "schema": {
+                                        "type": "object",
+                                        "required": ["value", "name"],
+                                        "properties": {
+                                            "value": {"type": "string"},
+                                            "name": {"type": "string"},
+                                        },
+                                    }
+                                }
+                            },
+                        },
+                        "responses": {"204": {"description": "empty"}},
+                    }
+                },
+                "/events": {
+                    "get": {
+                        "operationId": "events.stream",
+                        "summary": "Stream events.",
+                        "responses": {
+                            "200": {
+                                "description": "events",
+                                "content": {
+                                    "text/event-stream": {
+                                        "schema": {
+                                            "type": "object",
+                                            "required": ["id", "event", "data"],
+                                            "properties": {
+                                                "id": {"type": "string"},
+                                                "event": {"type": "string"},
+                                                "data": {
+                                                    "type": "object",
+                                                    "properties": {"payload": {"type": "string"}},
+                                                },
+                                            },
+                                        }
+                                    }
+                                },
+                            }
+                        },
+                    }
+                },
+                "/extra": {
+                    "post": {
+                        "operationId": "extra.create",
+                        "summary": "Extra operation.",
+                        "responses": {"204": {"description": "empty"}},
+                    }
+                },
+            },
+        }
+        manifest = import_openapi(document, name="meta_api", source="meta.openapi.json")
+        self.assertEqual(validate_manifest(manifest), [])
+        tools = {tool["name"]: tool for tool in manifest["tools"]}
+        types = manifest["types"]
+
+        get_binding = tools["items.get"]["bindings"][0]
+        self.assertEqual(get_binding["body"], {"mode": "none"})
+        params = {(p["in"], p["name"]): p for p in get_binding["parameters"]}
+        self.assertEqual(params[("path", "item_id")]["field"], "item_id")
+        self.assertEqual(params[("query", "filter")]["style"], "deepObject")
+        self.assertTrue(params[("query", "filter")]["explode"])
+        self.assertEqual(params[("header", "X-Trace")]["field"], "X-Trace")
+        self.assertEqual(params[("cookie", "session")]["field"], "session")
+        get_input = types[tools["items.get"]["input"]]["schema"]
+        self.assertEqual(
+            set(get_input["properties"]), {"item_id", "filter", "X-Trace", "session"}
+        )
+
+        put_binding = tools["items.put"]["bindings"][0]
+        self.assertEqual(put_binding["body"], {"mode": "json"})
+        put_input = types[tools["items.put"]["input"]]["schema"]
+        self.assertEqual(set(put_input["properties"]), {"item_id", "name"})
+
+        collide_binding = tools["collide.put"]["bindings"][0]
+        self.assertEqual(collide_binding["body"], {"mode": "json", "field": "body"})
+        self.assertEqual(tools["collide.put"]["output"], "none")
+        collide_input = types[tools["collide.put"]["input"]]["schema"]
+        self.assertEqual(set(collide_input["properties"]), {"value", "body"})
+        self.assertEqual(set(collide_input["required"]), {"value", "body"})
+
+        stream = tools["events.stream"]
+        self.assertEqual(stream["bindings"][0]["streaming"], {"kind": "sse"})
+        stream_schema = types[stream["output"]]["schema"]
+        self.assertEqual(
+            set(stream_schema["properties"]), {"id", "event", "data"}
+        )
+        self.assertIn("payload", stream_schema["properties"]["data"]["properties"])
+
+        self.assertEqual(tools["extra.create"]["output"], "none")
+        self.assertEqual(tools["extra.create"]["bindings"][0]["body"], {"mode": "none"})
+
+        exported = export_openapi(manifest)
+        exported_get = exported["paths"]["/items/{item_id}"]["get"]
+        exported_params = {
+            (p["in"], p["name"]): p for p in exported_get["parameters"]
+        }
+        self.assertEqual(exported_params[("query", "filter")]["style"], "deepObject")
+        exported_put = exported["paths"]["/items/{item_id}"]["put"]
+        body_schema = exported_put["requestBody"]["content"]["application/json"]["schema"]
+        self.assertEqual(set(body_schema["properties"]), {"name"})
+        collide_body = exported["paths"]["/collide/{value}"]["post"]["requestBody"]
+        collide_schema = collide_body["content"]["application/json"]["schema"]
+        self.assertEqual(set(collide_schema["properties"]), {"value", "name"})
+        event_response = exported["paths"]["/events"]["get"]["responses"]["200"]
+        self.assertIn("text/event-stream", event_response["content"])
+
+        with self.assertRaises(ValueError):
+            import_openapi(
+                document, name="meta_api", operations=["items.get", "DELETE /nothing"]
+            )
+        selected = import_openapi(
+            document, name="meta_api", operations=["items.get", "GET /events"]
+        )
+        self.assertEqual(
+            sorted(t["name"] for t in selected["tools"]), ["events.stream", "items.get"]
+        )
+        self.assertEqual(validate_manifest(selected), [])
+        with self.assertRaises(ValueError):
+            import_openapi(document, name="meta_api", operations=[])
+        with self.assertRaises(ValueError):
+            import_openapi(document, name="meta_api", operations="")
+
     def test_mcp_import(self) -> None:
         document = {
             "tools": [
@@ -525,6 +841,665 @@ class GeneratorTests(unittest.TestCase):
             diagnostics = json.loads(buffer.getvalue())
             assert_diagnostics_shape(self, diagnostics)
             self.assertTrue(any(d["code"] == "keel.invalid_version" for d in diagnostics))
+
+
+class _KeelTestHandler(BaseHTTPRequestHandler):
+    requests: list[dict] = []
+
+    def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+        return
+
+    def _record(self) -> tuple[urllib.parse.SplitResult, bytes]:
+        parsed = urllib.parse.urlsplit(self.path)
+        length = int(self.headers.get("Content-Length") or 0)
+        raw = self.rfile.read(length) if length > 0 else b""
+        entry = {
+            "method": self.command,
+            "raw_path": self.path,
+            "path": parsed.path,
+            "query": urllib.parse.parse_qs(parsed.query, keep_blank_values=True),
+            "headers": {key.lower(): value for key, value in self.headers.items()},
+            "body": raw.decode("utf-8", "replace"),
+        }
+        type(self).requests.append(entry)
+        return parsed, raw
+
+    def _json(self, status: int, payload: object, headers: dict[str, str] | None = None) -> None:
+        raw = json.dumps(payload).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(raw)))
+        for key, value in (headers or {}).items():
+            self.send_header(key, value)
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def _empty(self, status: int) -> None:
+        self.send_response(status)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def do_GET(self) -> None:
+        parsed, _ = self._record()
+        path = parsed.path
+        if path.startswith("/items/"):
+            item_id = urllib.parse.unquote(path[len("/items/") :])
+            self._json(200, {"id": item_id, "name": "item"})
+        elif path == "/retry":
+            count = sum(
+                1
+                for request in type(self).requests
+                if urllib.parse.urlsplit(request["raw_path"]).path == "/retry"
+            )
+            if count < 3:
+                self._json(503, {"error": "busy"}, {"Retry-After": "0"})
+            else:
+                self._json(200, {"ok": True})
+        elif path == "/mapped":
+            self._json(422, {"error": "bad"})
+        elif path == "/redirect":
+            self.send_response(302)
+            self.send_header("Location", "/items/moved")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+        elif path == "/slow":
+            threading.Event().wait(0.4)
+            self._empty(200)
+        elif path == "/events":
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            chunks = [
+                b": comment\n\n",
+                b'data: {"id":"1","event":"a","data":"one"}\n\n',
+                b'data: {"id":"2","event":"b",',
+                b'"data":"two"}\r\n\r\n',
+            ]
+            for chunk in chunks:
+                self.wfile.write(chunk)
+                self.wfile.flush()
+            self.close_connection = True
+        else:
+            self._json(404, {"error": "not found"})
+
+    def do_POST(self) -> None:
+        parsed, raw = self._record()
+        path = parsed.path
+        if path == "/items":
+            try:
+                body = json.loads(raw.decode("utf-8"))
+            except ValueError:
+                body = {}
+            self._json(200, {"id": "created", "name": body.get("name")})
+        elif path.startswith("/wrap/"):
+            key = urllib.parse.unquote(path[len("/wrap/") :])
+            self._json(200, {"id": key, "name": "wrapped"})
+        elif path == "/unsafe":
+            self._json(503, {"error": "busy"})
+        else:
+            self._json(404, {"error": "not found"})
+
+    def do_DELETE(self) -> None:
+        parsed, _ = self._record()
+        if parsed.path == "/empty":
+            self._empty(204)
+        else:
+            self._json(404, {"error": "not found"})
+
+
+def _transport_manifest() -> dict:
+    return {
+        "keel": "v1",
+        "id": "https://example.org/acme/transport_proof",
+        "name": "transport_proof",
+        "version": "0.1.0",
+        "summary": "Exercise generated HTTP transport policy against a local server.",
+        "policy": {
+            "http": {
+                "timeoutMs": 1000,
+                "auth": {"kind": "bearer", "secret": "api_token"},
+                "retry": {
+                    "maxAttempts": 3,
+                    "backoffMs": 5,
+                    "maxBackoffMs": 20,
+                    "retryOnStatuses": [429, 503],
+                },
+                "errorMap": [
+                    {"status": 422, "code": "item.invalid", "retryable": False},
+                    {"status": "5xx", "code": "item.unavailable"},
+                ],
+                "allowTools": [
+                    "fetch_item",
+                    "create_item",
+                    "wrap_op",
+                    "stream_events",
+                    "retry_op",
+                    "unsafe_op",
+                    "mapped_op",
+                    "redirect_op",
+                    "slow_op",
+                    "empty_op",
+                ],
+            }
+        },
+        "capabilities": {"net.http": {"kind": "net.connect"}},
+        "types": {
+            "FetchItemInput": {
+                "schema": {
+                    "type": "object",
+                    "additionalProperties": False,
+                    "required": ["id"],
+                    "properties": {
+                        "id": {"type": "string"},
+                        "filter": {"type": "object"},
+                        "trace": {"type": "string"},
+                        "session": {"type": "string"},
+                    },
+                }
+            },
+            "CreateItemInput": {
+                "schema": {
+                    "type": "object",
+                    "additionalProperties": False,
+                    "required": ["name"],
+                    "properties": {
+                        "name": {"type": "string"},
+                        "count": {"type": "integer"},
+                    },
+                }
+            },
+            "WrapInput": {
+                "schema": {
+                    "type": "object",
+                    "additionalProperties": False,
+                    "required": ["key", "payload"],
+                    "properties": {
+                        "key": {"type": "string"},
+                        "payload": {"type": "object"},
+                    },
+                }
+            },
+            "UnsafeInput": {
+                "schema": {
+                    "type": "object",
+                    "additionalProperties": False,
+                    "properties": {"flag": {"type": "string"}},
+                }
+            },
+            "Item": {
+                "schema": {
+                    "type": "object",
+                    "additionalProperties": False,
+                    "properties": {
+                        "id": {"type": "string"},
+                        "name": {"type": "string"},
+                    },
+                }
+            },
+            "Ok": {
+                "schema": {
+                    "type": "object",
+                    "additionalProperties": False,
+                    "properties": {"ok": {"type": "boolean"}},
+                }
+            },
+            "Event": {
+                "schema": {
+                    "type": "object",
+                    "additionalProperties": False,
+                    "properties": {
+                        "id": {"type": "string"},
+                        "event": {"type": "string"},
+                        "data": {"type": "string"},
+                    },
+                }
+            },
+        },
+        "tools": [
+            {
+                "name": "fetch_item",
+                "summary": "Fetch one item.",
+                "input": "FetchItemInput",
+                "output": "Item",
+                "effects": ["net.connect"],
+                "purity": "read",
+                "idempotent": True,
+                "requires": ["net.http"],
+                "bindings": [
+                    {
+                        "kind": "http",
+                        "method": "GET",
+                        "url": "/items/{id}",
+                        "parameters": [
+                            {"in": "path", "name": "id", "field": "id"},
+                            {
+                                "in": "query",
+                                "name": "filter",
+                                "field": "filter",
+                                "style": "deepObject",
+                                "explode": True,
+                            },
+                            {"in": "header", "name": "X-Trace", "field": "trace"},
+                            {"in": "cookie", "name": "session", "field": "session"},
+                        ],
+                        "body": {"mode": "none"},
+                    }
+                ],
+            },
+            {
+                "name": "create_item",
+                "summary": "Create one item.",
+                "input": "CreateItemInput",
+                "output": "Item",
+                "effects": ["net.connect"],
+                "purity": "effectful",
+                "idempotent": False,
+                "requires": ["net.http"],
+                "bindings": [
+                    {
+                        "kind": "http",
+                        "method": "POST",
+                        "url": "/items",
+                        "body": {"mode": "json"},
+                    }
+                ],
+            },
+            {
+                "name": "wrap_op",
+                "summary": "Send one field as the JSON body.",
+                "input": "WrapInput",
+                "output": "Item",
+                "effects": ["net.connect"],
+                "purity": "effectful",
+                "idempotent": False,
+                "requires": ["net.http"],
+                "bindings": [
+                    {
+                        "kind": "http",
+                        "method": "POST",
+                        "url": "/wrap/{key}",
+                        "parameters": [{"in": "path", "name": "key", "field": "key"}],
+                        "body": {"mode": "json", "field": "payload"},
+                    }
+                ],
+            },
+            {
+                "name": "stream_events",
+                "summary": "Stream events over SSE.",
+                "input": "none",
+                "output": "Event",
+                "effects": ["net.connect"],
+                "purity": "read",
+                "idempotent": True,
+                "requires": ["net.http"],
+                "bindings": [
+                    {
+                        "kind": "http",
+                        "method": "GET",
+                        "url": "/events",
+                        "body": {"mode": "none"},
+                        "streaming": {"kind": "sse"},
+                    }
+                ],
+            },
+            {
+                "name": "retry_op",
+                "summary": "Retry an idempotent request.",
+                "input": "none",
+                "output": "Ok",
+                "effects": ["net.connect"],
+                "purity": "read",
+                "idempotent": True,
+                "requires": ["net.http"],
+                "bindings": [
+                    {
+                        "kind": "http",
+                        "method": "GET",
+                        "url": "/retry",
+                        "body": {"mode": "none"},
+                    }
+                ],
+            },
+            {
+                "name": "unsafe_op",
+                "summary": "Attempt an idempotent retry on an unsafe request.",
+                "input": "UnsafeInput",
+                "output": "none",
+                "effects": ["net.connect"],
+                "purity": "effectful",
+                "idempotent": False,
+                "requires": ["net.http"],
+                "bindings": [
+                    {
+                        "kind": "http",
+                        "method": "POST",
+                        "url": "/unsafe",
+                        "body": {"mode": "json"},
+                    }
+                ],
+            },
+            {
+                "name": "mapped_op",
+                "summary": "Return a mapped error.",
+                "input": "none",
+                "output": "none",
+                "effects": ["net.connect"],
+                "purity": "read",
+                "idempotent": True,
+                "requires": ["net.http"],
+                "bindings": [
+                    {
+                        "kind": "http",
+                        "method": "GET",
+                        "url": "/mapped",
+                        "body": {"mode": "none"},
+                    }
+                ],
+            },
+            {
+                "name": "redirect_op",
+                "summary": "Return a redirect.",
+                "input": "none",
+                "output": "none",
+                "effects": ["net.connect"],
+                "purity": "read",
+                "idempotent": True,
+                "requires": ["net.http"],
+                "bindings": [
+                    {
+                        "kind": "http",
+                        "method": "GET",
+                        "url": "/redirect",
+                        "body": {"mode": "none"},
+                    }
+                ],
+            },
+            {
+                "name": "slow_op",
+                "summary": "Exceed the request timeout.",
+                "input": "none",
+                "output": "none",
+                "effects": ["net.connect"],
+                "purity": "read",
+                "idempotent": True,
+                "requires": ["net.http"],
+                "bindings": [
+                    {
+                        "kind": "http",
+                        "method": "GET",
+                        "url": "/slow",
+                        "body": {"mode": "none"},
+                    }
+                ],
+            },
+            {
+                "name": "empty_op",
+                "summary": "Delete and return no content.",
+                "input": "none",
+                "output": "none",
+                "effects": ["net.connect"],
+                "purity": "effectful",
+                "idempotent": True,
+                "requires": ["net.http"],
+                "bindings": [
+                    {
+                        "kind": "http",
+                        "method": "DELETE",
+                        "url": "/empty",
+                        "body": {"mode": "none"},
+                    }
+                ],
+            },
+        ],
+    }
+
+
+class GeneratedTransportTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        manifest = _transport_manifest()
+        assert validate_manifest(manifest) == [], validate_manifest(manifest)
+        outputs = generate_outputs(manifest, targets=["types", "clients"], languages=["python"])
+        cls.tmp = tempfile.TemporaryDirectory()
+        out = Path(cls.tmp.name)
+        for relative, text in outputs.items():
+            path = out / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+        cls.client_source = outputs["client.py"]
+        cls.manifest_text = json.dumps(manifest, sort_keys=True)
+        cls._saved_types = sys.modules.pop("keel_types", None)
+        types_spec = importlib.util.spec_from_file_location("keel_types", out / "keel_types.py")
+        assert types_spec is not None and types_spec.loader is not None
+        types_module = importlib.util.module_from_spec(types_spec)
+        sys.modules["keel_types"] = types_module
+        types_spec.loader.exec_module(types_module)
+        client_spec = importlib.util.spec_from_file_location(
+            "keel_generated_transport_client", out / "client.py"
+        )
+        assert client_spec is not None and client_spec.loader is not None
+        client_module = importlib.util.module_from_spec(client_spec)
+        sys.modules["keel_generated_transport_client"] = client_module
+        client_spec.loader.exec_module(client_module)
+        cls.client_module = client_module
+        _KeelTestHandler.requests = []
+        cls.server = ThreadingHTTPServer(("127.0.0.1", 0), _KeelTestHandler)
+        cls.server.daemon_threads = True
+        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
+        cls.thread.start()
+        cls.base_url = f"http://127.0.0.1:{cls.server.server_address[1]}"
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls.server.shutdown()
+        cls.server.server_close()
+        cls.thread.join(timeout=2)
+        sys.modules.pop("keel_generated_transport_client", None)
+        sys.modules.pop("keel_types", None)
+        if cls._saved_types is not None:
+            sys.modules["keel_types"] = cls._saved_types
+        cls.tmp.cleanup()
+
+    def setUp(self) -> None:
+        _KeelTestHandler.requests = []
+        self.secrets = {
+            "api_token": "test-secret",
+            "basic_secret": "s3cret",
+            "header_secret": "hk",
+        }
+        self.transport = self.client_module.KeelHttpTransport(self.base_url, secrets=self.secrets)
+        self.client = self.client_module.KeelClient(self.transport)
+
+    def _item_input(self, **updates: object) -> dict:
+        data: dict = {"id": "item-1", "filter": {}, "trace": "t", "session": "s"}
+        data.update(updates)
+        return data
+
+    def test_parameter_mapping_and_bearer_auth(self) -> None:
+        result = self.client.fetch_item(
+            self._item_input(
+                id="a/b c",
+                filter={
+                    "directory": "/tmp/x",
+                    "tags": ["x", "y"],
+                    "nested": {"k": 1},
+                },
+                trace="t1",
+                session="s1",
+            )
+        )
+        self.assertEqual(result, {"id": "a/b c", "name": "item"})
+        request = _KeelTestHandler.requests[-1]
+        raw_path, _, raw_query = request["raw_path"].partition("?")
+        self.assertEqual(raw_path, "/items/a%2Fb%20c")
+        self.assertIn("filter%5Bdirectory%5D=%2Ftmp%2Fx", raw_query)
+        self.assertEqual(request["headers"]["authorization"], "Bearer test-secret")
+        self.assertEqual(request["headers"]["x-trace"], "t1")
+        self.assertEqual(request["headers"]["cookie"], "session=s1")
+        self.assertEqual(request["headers"]["accept"], "application/json")
+        self.assertNotIn("content-type", request["headers"])
+        query = request["query"]
+        self.assertEqual(query["filter[directory]"], ["/tmp/x"])
+        self.assertEqual(query["filter[tags]"], ["x", "y"])
+        self.assertEqual(query["filter[nested][k]"], ["1"])
+        self.assertNotIn("test-secret", self.client_source)
+        self.assertNotIn("test-secret", self.manifest_text)
+        self.assertIn("api_token", self.client_source)
+
+    def test_auth_kinds_and_missing_secret(self) -> None:
+        basic = self.client_module.KeelHttpTransport(
+            self.base_url,
+            secrets=self.secrets,
+            policy={
+                "auth": {
+                    "kind": "basic",
+                    "secret": "basic_secret",
+                    "username": "alice",
+                }
+            },
+        )
+        self.client_module.KeelClient(basic).fetch_item(self._item_input())
+        expected = "Basic " + base64.b64encode(b"alice:s3cret").decode("ascii")
+        self.assertEqual(_KeelTestHandler.requests[-1]["headers"]["authorization"], expected)
+
+        custom = self.client_module.KeelHttpTransport(
+            self.base_url,
+            secrets=self.secrets,
+            policy={
+                "auth": {
+                    "kind": "header",
+                    "secret": "header_secret",
+                    "header": "X-API-Key",
+                    "prefix": "Token ",
+                }
+            },
+        )
+        self.client_module.KeelClient(custom).fetch_item(self._item_input())
+        self.assertEqual(_KeelTestHandler.requests[-1]["headers"]["x-api-key"], "Token hk")
+
+        missing = self.client_module.KeelHttpTransport(self.base_url, secrets={})
+        with self.assertRaises(self.client_module.KeelHttpError) as raised:
+            self.client_module.KeelClient(missing).fetch_item(self._item_input())
+        self.assertEqual(raised.exception.code, "keel.http.secret_missing")
+
+    def test_body_modes_and_empty_response(self) -> None:
+        created = self.client.create_item({"name": "widget", "count": 2})
+        self.assertEqual(created, {"id": "created", "name": "widget"})
+        request = _KeelTestHandler.requests[-1]
+        self.assertEqual(request["headers"]["content-type"], "application/json")
+        self.assertEqual(json.loads(request["body"]), {"name": "widget", "count": 2})
+
+        wrapped = self.client.wrap_op({"key": "k/1", "payload": {"x": 1}})
+        self.assertEqual(wrapped, {"id": "k/1", "name": "wrapped"})
+        request = _KeelTestHandler.requests[-1]
+        self.assertEqual(request["raw_path"], "/wrap/k%2F1")
+        self.assertEqual(json.loads(request["body"]), {"x": 1})
+
+        empty = self.client.empty_op(None)
+        self.assertIsNone(empty)
+        request = _KeelTestHandler.requests[-1]
+        self.assertEqual(request["method"], "DELETE")
+        self.assertEqual(request["raw_path"], "/empty")
+        self.assertNotIn("content-type", request["headers"])
+
+    def test_retries_idempotency_and_error_mapping(self) -> None:
+        result = self.client.retry_op(None)
+        self.assertEqual(result, {"ok": True})
+        retry_requests = [r for r in _KeelTestHandler.requests if r["path"] == "/retry"]
+        self.assertEqual(len(retry_requests), 3)
+
+        with self.assertRaises(self.client_module.KeelHttpError) as raised:
+            self.client.unsafe_op({"flag": "x"})
+        error = raised.exception
+        self.assertEqual(error.code, "item.unavailable")
+        self.assertEqual(error.status, 503)
+        self.assertTrue(error.retryable)
+        self.assertEqual(len([r for r in _KeelTestHandler.requests if r["path"] == "/unsafe"]), 1)
+
+        _KeelTestHandler.requests = []
+        unsafe_retry = self.client_module.KeelHttpTransport(
+            self.base_url,
+            secrets=self.secrets,
+            policy={
+                "retry": {
+                    "maxAttempts": 2,
+                    "backoffMs": 1,
+                    "maxBackoffMs": 5,
+                    "retryOnStatuses": [503],
+                    "retryUnsafe": True,
+                }
+            },
+        )
+        with self.assertRaises(self.client_module.KeelHttpError):
+            self.client_module.KeelClient(unsafe_retry).unsafe_op({"flag": "x"})
+        self.assertEqual(
+            len([r for r in _KeelTestHandler.requests if r["path"] == "/unsafe"]), 2
+        )
+
+        with self.assertRaises(self.client_module.KeelHttpError) as raised:
+            self.client.mapped_op(None)
+        error = raised.exception
+        self.assertEqual(error.code, "item.invalid")
+        self.assertEqual(error.status, 422)
+        self.assertFalse(error.retryable)
+        self.assertEqual(error.body, {"error": "bad"})
+        self.assertEqual(len([r for r in _KeelTestHandler.requests if r["path"] == "/mapped"]), 1)
+
+        with self.assertRaises(self.client_module.KeelHttpError) as raised:
+            self.client.redirect_op(None)
+        self.assertEqual(raised.exception.code, "keel.http.redirect")
+        self.assertEqual(raised.exception.status, 302)
+
+    def test_timeout(self) -> None:
+        timed = self.client_module.KeelHttpTransport(
+            self.base_url,
+            secrets=self.secrets,
+            policy={"timeoutMs": 100, "retry": {"maxAttempts": 1}},
+        )
+        with self.assertRaises(self.client_module.KeelHttpError) as raised:
+            self.client_module.KeelClient(timed).slow_op(None)
+        self.assertEqual(raised.exception.code, "keel.http.timeout")
+
+    def test_allowlist_unknown_tool_and_sse_streaming(self) -> None:
+        restricted = self.client_module.KeelHttpTransport(
+            self.base_url,
+            secrets=self.secrets,
+            policy={"allowTools": ["fetch_item"]},
+        )
+        with self.assertRaises(self.client_module.KeelHttpError) as raised:
+            self.client_module.KeelClient(restricted).create_item({"name": "x"})
+        self.assertEqual(raised.exception.code, "keel.http.blocked")
+        self.assertEqual(_KeelTestHandler.requests, [])
+
+        unrestricted = self.client_module.KeelHttpTransport(
+            self.base_url,
+            secrets=self.secrets,
+            policy={"allowTools": None},
+        )
+        with self.assertRaises(self.client_module.KeelHttpError) as raised:
+            unrestricted.call("nope", {})
+        self.assertEqual(raised.exception.code, "keel.http.unknown_tool")
+
+        events = list(self.client.stream_events_stream(None))
+        self.assertEqual(
+            events,
+            [
+                {"id": "1", "event": "a", "data": "one"},
+                {"id": "2", "event": "b", "data": "two"},
+            ],
+        )
+        request = _KeelTestHandler.requests[-1]
+        self.assertEqual(request["headers"]["accept"], "text/event-stream")
+        self.assertNotIn("content-type", request["headers"])
+
+        with self.assertRaises(self.client_module.KeelHttpError) as raised:
+            self.client.stream_events(None)
+        self.assertEqual(raised.exception.code, "keel.http.streaming_required")
+        with self.assertRaises(self.client_module.KeelHttpError) as raised:
+            self.transport.stream("fetch_item", self._item_input())
+        self.assertEqual(raised.exception.code, "keel.http.not_streaming")
 
 
 if __name__ == "__main__":

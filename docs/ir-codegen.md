@@ -27,7 +27,7 @@ Minimal IR model:
 
 ```
 Ir      = { ir: "v1", manifest: Digest, id, version, types, tools, actions,
-            artifacts, capabilities, agent, diagnostics }
+            artifacts, capabilities, policy, agent, diagnostics }
 Type    = { name, kind, fields?, variants?, items?, constraints?, description?,
             examples?, mediaType? }
 Tool    = { name, input, output, purity, effects, idempotent, requires,
@@ -88,6 +88,16 @@ Generated targets implemented by the reference generator: `map`, `types`
 (TypeScript, Python, Rust, C#, Go), `clients` (TypeScript, Python), `mocks`,
 `cli`, `mcp`, `tests`, `docs` (reference plus context pack), `evals`, `forms`,
 and `storage` only from explicit `x-storage` annotations.
+
+Generated TypeScript and Python HTTP clients implement policy-enforcing
+transports from the IR: host-resolved secret references (`bearer`, `basic`,
+`header`), parameter mapping (path, query `form`/`deepObject`, header, cookie),
+JSON bodies (whole, remaining fields, or a named field), per-attempt timeout,
+idempotency-aware retries with `Retry-After` and exponential backoff, structured
+`KeelHttpError` codes from `errorMap`, `allowTools` blocking, and SSE streaming
+methods (`stream_<method>`). The host supplies the base URL and secret resolver;
+the manifest IR contains only logical secret names. TypeScript compilation
+requires DOM or Node fetch/AbortController/TextEncoder type libraries.
 
 ### Agent map shape
 

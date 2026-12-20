@@ -201,6 +201,40 @@ def _attach_defs(
     return result
 
 
+def _resolve_document_ref(document: dict[str, Any], value: Any, limit: int = 8) -> Any:
+    """Resolve a local OpenAPI component pointer for parameters/bodies/responses."""
+    current = value
+    for _ in range(limit):
+        if not isinstance(current, dict):
+            return current
+        ref = current.get("$ref")
+        if not isinstance(ref, str) or not ref.startswith("#/"):
+            return current
+        node: Any = document
+        for part in ref[2:].split("/"):
+            key = part.replace("~1", "/").replace("~0", "~")
+            if isinstance(node, dict) and key in node:
+                node = node[key]
+            else:
+                return current
+        if node is value:
+            return current
+        current = node
+    return current
+
+
+def _media_name(key: Any) -> str:
+    return str(key).split(";", 1)[0].strip().lower()
+
+
+def _first_media(content: dict[str, Any], preferred: tuple[str, ...]) -> Any:
+    for wanted in preferred:
+        for key in sorted(content, key=str):
+            if _media_name(key) == wanted:
+                return key
+    return None
+
+
 def _semver(value: Any) -> str:
     text = str(value or "").strip()
     if SEMVER_RE.match(text):
@@ -241,10 +275,24 @@ def import_openapi(
     version: str | None = None,
     summary: str | None = None,
     source: str | None = None,
+    operations: list[str] | None = None,
 ) -> dict[str, Any]:
-    """Convert an OpenAPI 3.x document into a keel/v1 manifest."""
+    """Convert an OpenAPI 3.x document into a keel/v1 manifest.
+
+    ``operations`` optionally selects operationIds or ``"METHOD /path"`` keys
+    before import; an unknown entry is an error rather than a silent omission.
+    """
     if not isinstance(document, dict):
         raise ValueError("OpenAPI document must be a JSON object")
+    requested: set[str] | None = None
+    matched: set[str] = set()
+    if operations is not None:
+        if isinstance(operations, str):
+            operations = [operations]
+        cleaned = [item.strip() for item in operations if isinstance(item, str) and item.strip()]
+        if not cleaned:
+            raise ValueError("operations allowlist is empty")
+        requested = set(cleaned)
     info = document.get("info") if isinstance(document.get("info"), dict) else {}
     title = str(info.get("title") or "OpenAPI service")
     slug_name = _identifier(name or title)
@@ -291,6 +339,8 @@ def import_openapi(
     tools: list[dict[str, Any]] = []
     taken_tools: set[str] = set()
     taken_types = set(types.keys())
+    component_types = set(ref_names.values())
+    used_component_refs: set[str] = set()
 
     paths = document.get("paths") if isinstance(document.get("paths"), dict) else {}
     for path, path_item in sorted(paths.items()):
@@ -303,49 +353,113 @@ def import_openapi(
             if not isinstance(operation, dict):
                 continue
             op_id = operation.get("operationId")
+            op_key = f"{method_upper} {path}"
+            if requested is not None:
+                hit = False
+                if isinstance(op_id, str) and op_id in requested:
+                    matched.add(op_id)
+                    hit = True
+                if op_key in requested:
+                    matched.add(op_key)
+                    hit = True
+                if not hit:
+                    continue
             base_tool = _identifier(str(op_id) if op_id else f"{method_upper}_{path}")
             tool_name = _unique(base_tool, taken_tools)
             pascal = _pascal(op_id or f"{method_upper} {path}")
 
+            param_map: dict[tuple[str, str], dict[str, Any]] = {}
+            parameters_in = list(path_item.get("parameters") or []) + list(
+                operation.get("parameters") or []
+            )
+            for parameter in parameters_in:
+                parameter = _resolve_document_ref(document, parameter)
+                if not isinstance(parameter, dict):
+                    continue
+                parameter_in = parameter.get("in")
+                if parameter_in not in {"path", "query", "header", "cookie"}:
+                    continue
+                wire_name = parameter.get("name")
+                if not isinstance(wire_name, str) or not wire_name:
+                    continue
+                schema = parameter.get("schema") or {"type": "string"}
+                entry: dict[str, Any] = {
+                    "in": parameter_in,
+                    "name": wire_name,
+                    "field": wire_name,
+                    "schema": schema,
+                    "required": bool(parameter.get("required")) or parameter_in == "path",
+                }
+                if parameter_in == "query":
+                    style = parameter.get("style")
+                    if isinstance(style, str) and style:
+                        entry["style"] = style
+                    explode = parameter.get("explode")
+                    if isinstance(explode, bool):
+                        entry["explode"] = explode
+                param_map[(parameter_in, wire_name)] = entry
+
             props: dict[str, Any] = {}
             required: list[str] = []
             input_refs: set[str] = set()
-            parameters = list(path_item.get("parameters") or []) + list(
-                operation.get("parameters") or []
-            )
-            for parameter in parameters:
-                if not isinstance(parameter, dict) or parameter.get("in") == "header":
-                    continue
-                param_name = parameter.get("name")
-                if not isinstance(param_name, str) or not param_name:
-                    continue
-                schema = parameter.get("schema") or {"type": "string"}
-                props[param_name] = _convert_schema(schema, ref_names, input_refs)
-                if parameter.get("required") or parameter.get("in") == "path":
-                    required.append(param_name)
-            request_body = operation.get("requestBody")
+            parameter_entries: list[dict[str, Any]] = []
+            for (parameter_in, wire_name) in sorted(param_map):
+                item = param_map[(parameter_in, wire_name)]
+                field_name = str(item["field"])
+                props[field_name] = _convert_schema(item["schema"], ref_names, input_refs)
+                if item["required"]:
+                    required.append(field_name)
+                binding_parameter: dict[str, Any] = {
+                    "in": parameter_in,
+                    "name": wire_name,
+                    "field": field_name,
+                }
+                if "style" in item:
+                    binding_parameter["style"] = item["style"]
+                if "explode" in item:
+                    binding_parameter["explode"] = item["explode"]
+                parameter_entries.append(binding_parameter)
+
+            request_body = _resolve_document_ref(document, operation.get("requestBody"))
             body_schema = None
             if isinstance(request_body, dict):
                 content = request_body.get("content") or {}
-                media = content.get("application/json") or next(iter(content.values()), None)
-                if isinstance(media, dict) and "schema" in media:
-                    body_schema = media["schema"]
+                if isinstance(content, dict):
+                    media_key = _first_media(content, ("application/json",))
+                    media = content[media_key] if media_key is not None else None
+                    if media is None and content:
+                        media = content[next(iter(content))]
+                    if isinstance(media, dict) and "schema" in media:
+                        body_schema = media["schema"]
+            body_binding: dict[str, Any]
             if body_schema is not None:
                 converted_body = _convert_schema(body_schema, ref_names, input_refs)
-                if (
-                    isinstance(converted_body, dict)
+                body_props = (
+                    converted_body.get("properties")
+                    if isinstance(converted_body, dict)
                     and converted_body.get("type") == "object"
-                    and isinstance(converted_body.get("properties"), dict)
-                    and not props
+                    else None
+                )
+                if (
+                    isinstance(body_props, dict)
+                    and body_props
+                    and not (set(body_props) & set(props))
                 ):
-                    props = converted_body["properties"]
-                    required = list(converted_body.get("required") or [])
+                    props.update(body_props)
+                    for name in converted_body.get("required") or []:
+                        if isinstance(name, str) and name not in required:
+                            required.append(name)
+                    body_binding = {"mode": "json"}
                 else:
                     props["body"] = converted_body
                     if isinstance(request_body, dict) and request_body.get("required"):
                         required.append("body")
+                    body_binding = {"mode": "json", "field": "body"}
+            else:
+                body_binding = {"mode": "none"}
 
             if props:
+                used_component_refs.update(input_refs)
                 input_type = _unique_type(pascal + "Input", taken_types)
                 input_schema: dict[str, Any] = {
                     "type": "object",
@@ -366,13 +480,26 @@ def import_openapi(
             status = next((code for code in ("200", "201", "202", "204") if code in responses), None)
             if status is None:
                 status = next((code for code in sorted(responses) if str(code).startswith("2")), None)
-            response = responses.get(status) if status else None
+            response = _resolve_document_ref(document, responses.get(status)) if status else None
             output_schema = None
+            streaming_kind: str | None = None
             if isinstance(response, dict):
                 content = response.get("content") or {}
-                media = content.get("application/json") or next(iter(content.values()), None)
-                if isinstance(media, dict) and "schema" in media:
-                    output_schema = media["schema"]
+                if isinstance(content, dict) and content:
+                    sse_key = _first_media(content, ("text/event-stream",))
+                    if sse_key is not None:
+                        chosen_key = sse_key
+                        streaming_kind = "sse"
+                    else:
+                        chosen_key = _first_media(
+                            content,
+                            ("application/json", "application/x-ndjson"),
+                        )
+                        if chosen_key is None:
+                            chosen_key = sorted(content, key=str)[0]
+                    media = content[chosen_key]
+                    if isinstance(media, dict) and "schema" in media:
+                        output_schema = media["schema"]
             if output_schema is None and status == "204":
                 tool_output: Any = "none"
             elif output_schema is None:
@@ -381,6 +508,7 @@ def import_openapi(
                 output_refs: set[str] = set()
                 output_type = _unique_type(pascal + "Output", taken_types)
                 output_converted = _convert_schema(output_schema, ref_names, output_refs)
+                used_component_refs.update(output_refs)
                 types[output_type] = {
                     "schema": _attach_defs(output_converted, output_refs, converted_components)
                 }
@@ -399,6 +527,11 @@ def import_openapi(
                 binding["operationId"] = op_id
             if source:
                 binding["openapi"] = source
+            if parameter_entries:
+                binding["parameters"] = parameter_entries
+            binding["body"] = body_binding
+            if streaming_kind == "sse":
+                binding["streaming"] = {"kind": "sse"}
             tool: dict[str, Any] = {
                 "name": tool_name,
                 "summary": _truncate(str(summary_text), 240),
@@ -416,6 +549,24 @@ def import_openapi(
                     tool["description"] = description
             tools.append(tool)
 
+    if requested is not None:
+        closure: set[str] = set()
+        pending_refs = list(used_component_refs)
+        while pending_refs:
+            name = pending_refs.pop()
+            if name in closure or name not in converted_components:
+                continue
+            closure.add(name)
+            pending_refs.extend(converted_components[name]["refs"])
+        types = {
+            name: definition
+            for name, definition in types.items()
+            if name not in component_types or name in closure
+        }
+
+    if requested is not None and matched != requested:
+        missing = ", ".join(sorted(requested - matched))
+        raise ValueError(f"unknown operations: {missing}")
     if not types:
         types["Empty"] = {
             "description": "Placeholder for a schema-less API.",
@@ -559,6 +710,84 @@ def _schema_for_ref(manifest: dict[str, Any], type_ref: Any) -> dict[str, Any]:
     return {}
 
 
+def _export_parameters(
+    binding: dict[str, Any],
+    input_schema: dict[str, Any],
+) -> tuple[list[dict[str, Any]], set[str]]:
+    props = input_schema.get("properties") if isinstance(input_schema.get("properties"), dict) else {}
+    required = set(input_schema.get("required") or [])
+    parameters: list[dict[str, Any]] = []
+    used_fields: set[str] = set()
+    for parameter in binding.get("parameters") or []:
+        if not isinstance(parameter, dict):
+            continue
+        location = parameter.get("in")
+        wire = parameter.get("name")
+        if location not in {"path", "query", "header", "cookie"}:
+            continue
+        if not isinstance(wire, str) or not wire:
+            continue
+        field = parameter.get("field", wire)
+        if not isinstance(field, str) or not field:
+            field = wire
+        used_fields.add(field)
+        entry: dict[str, Any] = {
+            "name": wire,
+            "in": location,
+            "required": location == "path" or field in required,
+            "schema": copy.deepcopy(props.get(field, {"type": "string"})),
+        }
+        if location == "query":
+            if "style" in parameter:
+                entry["style"] = parameter["style"]
+            if "explode" in parameter:
+                entry["explode"] = parameter["explode"]
+        parameters.append(entry)
+    return parameters, used_fields
+
+
+def _export_request_body(
+    binding: dict[str, Any],
+    method: str,
+    input_schema: dict[str, Any],
+    used_fields: set[str],
+) -> dict[str, Any] | None:
+    if method in {"get", "head"} or not input_schema:
+        return None
+    body = binding.get("body")
+    props = input_schema.get("properties") if isinstance(input_schema.get("properties"), dict) else {}
+    required = set(input_schema.get("required") or [])
+    if body is None:
+        return {
+            "required": True,
+            "content": {"application/json": {"schema": copy.deepcopy(input_schema)}},
+        }
+    if not isinstance(body, dict) or body.get("mode") != "json":
+        return None
+    field = body.get("field")
+    if isinstance(field, str) and field:
+        schema = copy.deepcopy(props.get(field, {}))
+        required_body = field in required
+    else:
+        schema = copy.deepcopy(input_schema)
+        if props:
+            schema["properties"] = {
+                key: copy.deepcopy(value) for key, value in props.items() if key not in used_fields
+            }
+            remaining_required = sorted(
+                name for name in required if name not in used_fields and name in schema["properties"]
+            )
+            if remaining_required:
+                schema["required"] = remaining_required
+            else:
+                schema.pop("required", None)
+        required_body = bool(required - used_fields)
+    return {
+        "required": required_body,
+        "content": {"application/json": {"schema": schema}},
+    }
+
+
 def export_openapi(manifest: dict[str, Any]) -> dict[str, Any]:
     """Export the HTTP-binding tools of a keel/v1 manifest as OpenAPI 3.1."""
     paths: dict[str, Any] = {}
@@ -576,15 +805,22 @@ def export_openapi(manifest: dict[str, Any]) -> dict[str, Any]:
             if tool.get("description"):
                 operation["description"] = tool["description"]
             input_schema = _schema_for_ref(manifest, tool.get("input"))
-            if input_schema and method not in {"get", "head"}:
-                operation["requestBody"] = {
-                    "required": True,
-                    "content": {"application/json": {"schema": input_schema}},
-                }
+            parameters, used_fields = _export_parameters(binding, input_schema)
+            if parameters:
+                operation["parameters"] = parameters
+            request_body = _export_request_body(binding, method, input_schema, used_fields)
+            if request_body is not None:
+                operation["requestBody"] = request_body
             output_schema = _schema_for_ref(manifest, tool.get("output"))
             response: dict[str, Any] = {"description": "Successful response"}
             if output_schema:
-                response["content"] = {"application/json": {"schema": output_schema}}
+                streaming = binding.get("streaming")
+                media_type = (
+                    "text/event-stream"
+                    if isinstance(streaming, dict) and streaming.get("kind") == "sse"
+                    else "application/json"
+                )
+                response["content"] = {media_type: {"schema": output_schema}}
             operation["responses"]["200"] = response
             paths.setdefault(url, {})[method] = operation
     components: dict[str, Any] = {}

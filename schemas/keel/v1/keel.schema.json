@@ -42,6 +42,7 @@
       "additionalProperties": { "$ref": "#/$defs/capability" }
     },
     "agent": { "$ref": "#/$defs/agent" },
+    "policy": { "$ref": "#/$defs/policy" },
     "provenance": { "$ref": "#/$defs/provenance" }
   },
   "patternProperties": {
@@ -118,8 +119,41 @@
         "method": { "type": "string", "pattern": "^(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)$" },
         "url": { "type": "string", "minLength": 1 },
         "operationId": { "type": "string", "minLength": 1 },
-        "openapi": { "type": "string", "minLength": 1 }
+        "openapi": { "type": "string", "minLength": 1 },
+        "parameters": { "type": "array", "items": { "$ref": "#/$defs/httpParameter" } },
+        "body": { "$ref": "#/$defs/httpBody" },
+        "streaming": { "$ref": "#/$defs/httpStreaming" }
       },
+      "patternProperties": { "^x-[A-Za-z0-9_-]+$": true },
+      "additionalProperties": false
+    },
+    "httpParameter": {
+      "type": "object",
+      "required": ["in", "name"],
+      "properties": {
+        "in": { "enum": ["path", "query", "header", "cookie"] },
+        "name": { "type": "string", "minLength": 1 },
+        "field": { "type": "string", "minLength": 1 },
+        "style": { "enum": ["form", "deepObject"] },
+        "explode": { "type": "boolean" }
+      },
+      "patternProperties": { "^x-[A-Za-z0-9_-]+$": true },
+      "additionalProperties": false
+    },
+    "httpBody": {
+      "type": "object",
+      "required": ["mode"],
+      "properties": {
+        "mode": { "enum": ["none", "json"] },
+        "field": { "type": "string", "minLength": 1 }
+      },
+      "patternProperties": { "^x-[A-Za-z0-9_-]+$": true },
+      "additionalProperties": false
+    },
+    "httpStreaming": {
+      "type": "object",
+      "required": ["kind"],
+      "properties": { "kind": { "const": "sse" } },
       "patternProperties": { "^x-[A-Za-z0-9_-]+$": true },
       "additionalProperties": false
     },
@@ -298,6 +332,75 @@
         "sig": { "type": "string", "pattern": "^[A-Za-z0-9_-]{86}$" },
         "publisher": { "type": "string" },
         "signedAt": { "type": "string", "format": "date-time" }
+      },
+      "patternProperties": { "^x-[A-Za-z0-9_-]+$": true },
+      "additionalProperties": false
+    },
+    "policy": {
+      "type": "object",
+      "properties": { "http": { "$ref": "#/$defs/httpPolicy" } },
+      "patternProperties": { "^x-[A-Za-z0-9_-]+$": true },
+      "additionalProperties": false
+    },
+    "httpPolicy": {
+      "type": "object",
+      "properties": {
+        "timeoutMs": { "type": "integer", "minimum": 1 },
+        "auth": { "$ref": "#/$defs/httpAuth" },
+        "retry": { "$ref": "#/$defs/httpRetry" },
+        "errorMap": { "type": "array", "items": { "$ref": "#/$defs/httpErrorMapEntry" } },
+        "allowTools": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "type": "string", "minLength": 1 }
+        }
+      },
+      "patternProperties": { "^x-[A-Za-z0-9_-]+$": true },
+      "additionalProperties": false
+    },
+    "httpAuth": {
+      "type": "object",
+      "required": ["kind", "secret"],
+      "properties": {
+        "kind": { "enum": ["bearer", "basic", "header"] },
+        "secret": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9._-]{0,127}$" },
+        "username": { "type": "string", "minLength": 1 },
+        "header": { "type": "string", "pattern": "^[!#$%&'*+.^_`|~0-9A-Za-z-]+$" },
+        "prefix": { "type": "string" }
+      },
+      "patternProperties": { "^x-[A-Za-z0-9_-]+$": true },
+      "additionalProperties": false
+    },
+    "httpRetry": {
+      "type": "object",
+      "required": ["maxAttempts"],
+      "properties": {
+        "maxAttempts": { "type": "integer", "minimum": 1, "maximum": 10 },
+        "backoffMs": { "type": "integer", "minimum": 0, "maximum": 600000 },
+        "maxBackoffMs": { "type": "integer", "minimum": 0, "maximum": 600000 },
+        "retryOnStatuses": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "type": "integer", "minimum": 100, "maximum": 599 }
+        },
+        "retryUnsafe": { "type": "boolean" }
+      },
+      "patternProperties": { "^x-[A-Za-z0-9_-]+$": true },
+      "additionalProperties": false
+    },
+    "httpErrorMapEntry": {
+      "type": "object",
+      "required": ["status", "code"],
+      "properties": {
+        "status": {
+          "oneOf": [
+            { "type": "integer", "minimum": 100, "maximum": 599 },
+            { "enum": ["1xx", "2xx", "3xx", "4xx", "5xx", "default"] }
+          ]
+        },
+        "code": { "type": "string", "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)*$" },
+        "retryable": { "type": "boolean" }
       },
       "patternProperties": { "^x-[A-Za-z0-9_-]+$": true },
       "additionalProperties": false

@@ -37,6 +37,7 @@ def build_ir(manifest: dict[str, Any]) -> dict[str, Any]:
             for name in sorted(manifest.get("capabilities", {}).keys())
         },
         "agent": copy.deepcopy(manifest.get("agent", {})),
+        "policy": copy.deepcopy(manifest.get("policy", {})),
     }
 
 

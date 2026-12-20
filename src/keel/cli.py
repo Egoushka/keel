@@ -144,6 +144,31 @@ def command_ir(args: argparse.Namespace) -> int:
     return 0
 
 
+def _parse_operations(value: str | None) -> list[str] | None:
+    if value is None:
+        return None
+    text = _read_text(value[1:]) if value.startswith("@") else value
+    stripped = text.strip()
+    if stripped.startswith("["):
+        try:
+            data = json.loads(stripped)
+        except json.JSONDecodeError as error:
+            raise ValueError(f"invalid operations JSON: {error}") from error
+        if not isinstance(data, list) or not all(isinstance(item, str) for item in data):
+            raise ValueError("operations JSON must be an array of strings")
+        items = [item.strip() for item in data if item.strip()]
+    else:
+        items = [
+            part.strip()
+            for line in stripped.splitlines()
+            for part in line.split(",")
+            if part.strip()
+        ]
+    if not items:
+        raise ValueError("operations allowlist is empty")
+    return items
+
+
 def _import_common(kind: str, args: argparse.Namespace) -> int:
     try:
         document = _load_json(args.file)
@@ -155,8 +180,11 @@ def _import_common(kind: str, args: argparse.Namespace) -> int:
                 version=args.version,
                 summary=args.summary,
                 source=args.source,
+                operations=_parse_operations(getattr(args, "ops", None)),
             )
         else:
+            if getattr(args, "ops", None) is not None:
+                raise ValueError("--ops is only valid when importing openapi")
             manifest = import_mcp(
                 document,
                 manifest_id=args.id,
@@ -402,6 +430,7 @@ def build_parser() -> argparse.ArgumentParser:
     imp.add_argument("--version")
     imp.add_argument("--summary")
     imp.add_argument("--source")
+    imp.add_argument("--ops", help="OpenAPI operation allowlist: ids, 'METHOD /path', or @file")
     imp.set_defaults(func=command_import)
 
     exp = sub.add_parser("export", help="export HTTP bindings as OpenAPI 3.1")

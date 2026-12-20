@@ -99,12 +99,49 @@ A binding tells a runtime how to invoke a tool. A tool MAY have several.
 
 - `cli`: `{ "kind": "cli", "command": [argv...], "inputMode"?: "stdin-json" | "arg-json" | "file-json" }`.
   `stdin-json` is the default. The command is an argv list, never a shell string.
-- `http`: `{ "kind": "http", "method": "GET"|..., "url": "<absolute or relative>", "operationId"?: "...", "openapi"?: "<uri or path>" }`.
+- `http`: `{ "kind": "http", "method": "GET"|..., "url": "<absolute or relative>", "operationId"?: "...", "openapi"?: "<uri or path>", "parameters"?: [...], "body"?: {...}, "streaming"?: {...} }`.
+  `method` is one of `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `HEAD`, `OPTIONS`.
+  `parameters` maps input fields to wire parameters:
+  `{ "in": "path"|"query"|"header"|"cookie", "name": "<wire name>", "field"?: "<input property>",
+  "style"?: "form"|"deepObject", "explode"?: true|false }`. `field` defaults to `name`.
+  `style` and `explode` apply to query parameters only. A path placeholder `{name}` MUST
+  have a matching `in: "path"` parameter when `parameters` is present; when `parameters`
+  is omitted, same-named input properties fill path placeholders and (for `GET`/`HEAD`
+  without a body) remaining fields become query parameters.
+  `body` is `{ "mode": "none"|"json", "field"?: "<input property>" }`: `json` with
+  `field` sends that field as the JSON body; `json` without `field` sends remaining
+  fields as the JSON body; `none` sends no body. When `body` is omitted, non-`GET`
+  bindings send the whole input as JSON and `GET`/`HEAD` send no body.
+  `streaming` is `{ "kind": "sse" }` for a `text/event-stream` response; each event's
+  parsed JSON payload is yielded by the stream method.
 - `mcp`: `{ "kind": "mcp", "tool": "<remote tool name>" }`.
 - `wasm`: `{ "kind": "wasm", "world": "<WIT world or export name>" }`.
 
 Bindings are declarations; a consumer that does not implement a kind MUST
 ignore it rather than guess.
+
+### HTTP transport policy
+
+An optional top-level `policy.http` declares host-enforced HTTP client behavior shared
+by every HTTP binding. It is policy, not credentials: secrets are referenced by logical
+name and MUST be resolved by the host at call time.
+
+- `timeoutMs` — positive integer timeout for one attempt.
+- `auth` — `{ "kind": "bearer", "secret": "<name>" }`,
+  `{ "kind": "basic", "secret": "<name>", "username": "<user>" }`, or
+  `{ "kind": "header", "secret": "<name>", "header": "<header name>", "prefix"?: "<text>" }`.
+  `secret` matches `^[A-Za-z][A-Za-z0-9._-]{0,127}$` and is never a secret value.
+- `retry` — `{ "maxAttempts": 1..10, "backoffMs"?, "maxBackoffMs"?, "retryOnStatuses"?, "retryUnsafe"? }`.
+  Retries apply only to idempotent tools unless `retryUnsafe` is `true`. Backoff is
+  exponential from `backoffMs`, bounded by `maxBackoffMs`; `Retry-After` seconds are
+  honored when present.
+- `errorMap` — list of `{ "status": <100..599>|"4xx"|"5xx"|"default", "code": "<dotted code>", "retryable"?: bool }`.
+  Exact status wins over a status class, which wins over `default`. Unmapped failures
+  map to `keel.http.redirect`, `keel.http.client_error`, `keel.http.server_error`, or
+  `keel.http.error`.
+- `allowTools` — non-empty list of tool names; when present, the client refuses every
+  tool outside the list with `keel.http.blocked`. Every listed tool MUST have an HTTP
+  binding.
 
 ## 5. Actions, artifacts, and proofs
 
@@ -202,9 +239,14 @@ digests/signatures, non-canonical version values, and fields outside `x-`.
 
 - **OpenAPI 3.1**: each operation becomes a tool; operationId becomes the tool
   name; request/response schemas become types; `http` binding carries `url`,
-  `method`, `operationId`, and the source document. Keel extensions may carry
-  effects, capabilities, actions, and proofs. An HTTP-only Keel manifest MAY
-  export an OpenAPI document.
+  `method`, `operationId`, `parameters`, `body`, `streaming`, and the source
+  document. `text/event-stream` responses set `streaming: { "kind": "sse" }`;
+  query `style`/`explode`, header, cookie, path, and flattened body mappings are
+  preserved. An optional operation allowlist selects operationIds or
+  `"METHOD /path"` keys before import; an unknown entry is an error. Keel
+  extensions may carry effects, capabilities, policy, actions, and proofs. An
+  HTTP-only Keel manifest MAY export an OpenAPI document with those binding
+  fields restored.
 - **MCP**: tools map one-for-one; MCP tool schema maps to `input`; a `mcp`
   binding records the remote name. Resources/prompts are not tools.
 - **JSON Schema 2020-12**: type schemas are JSON Schema documents; consumers
