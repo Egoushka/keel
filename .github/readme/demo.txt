@@ -1,0 +1,18 @@
+$ PYTHONPATH=src python3 -m keel validate examples/scanner.keel.json
+ok: conforms at highest level governed (core, bound, cached, governed)
+$ PYTHONPATH=src python3 -m keel action-key examples/scanner.keel.json --action test --root examples
+{
+  "action": "test",
+  "key": "sha256:64d5f368d54e4201e631c0203069c8e57f88e18ee9b71269ae99afa3e379f0eb",
+  "tree": "sha256:4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+}
+$ rm -rf /tmp/keel-readme-demo && PYTHONPATH=src python3 -m keel gen examples/scanner.keel.json --out /tmp/keel-readme-demo --langs python,typescript >/dev/null && cd /tmp/keel-readme-demo && find . -type f | sort
+./__init__.py
+./agent-map.json
+./cli.json
+./client.py
+./client.ts
+./context-pack.md
+./evals.json
+./forms.json
+…

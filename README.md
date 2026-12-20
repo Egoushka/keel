@@ -1,8 +1,52 @@
-# Keel
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset=".github/readme/banner-dark.svg">
+  <img alt="keel: One keel.json describes what a repository, tool or service exposes to other software and agents: types, tools, actions, capabilities, proofs and bindings." src=".github/readme/banner-light.svg" width="100%">
+</picture>
+
+<p>
+  <a href="LICENSE"><img alt="Licence: MIT" src="https://img.shields.io/badge/licence-MIT-5f5a51"></a>
+</p>
+
+One keel.json describes what a repository, tool or service exposes to other software and agents: types, tools, actions, capabilities, proofs and bindings.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset=".github/readme/demo-dark.svg">
+  <img alt="Terminal recording: validate a manifest, print an action key, and generate types" src=".github/readme/demo-light.svg">
+</picture>
+
+<sub>Recorded from the reference CLI on <code>examples/scanner.keel.json</code>.</sub>
+
+## Quickstart
+
+Python 3.11 or later and git; the reference tooling uses only the standard library, so there is no install step.
+
+```sh
+git clone --depth 1 https://github.com/Egoushka/keel
+cd keel
+PYTHONPATH=src python3 -m keel validate examples/scanner.keel.json
+PYTHONPATH=src python3 -m keel action-key examples/scanner.keel.json --action test --root examples
+bash scripts/check.sh
+```
+
+## What it does
 
 **keel/v1** is a small, transport-neutral manifest for everything a repository, tool, or service exposes to the rest of a computing estate: types, tools, actions, artifacts, capabilities, proof obligations, bindings, and agent guidance.
 
 One `keel.json` describes one independently versioned thing. Keep the file short enough to read; put long prose in linked docs.
+
+- Describes values with JSON Schema and declares callable tools with input/output types.
+- Declares actions with purity, effects, idempotency, inputs, outputs, toolchain, timeout, capabilities and proof rules.
+- Computes deterministic content trees and normalized action keys, including declared environment bindings and dependency edges.
+- Imports OpenAPI and MCP specifications and exports OpenAPI 3.1 from HTTP bindings.
+- Generates deterministic maps, types, clients, mocks, CLIs, MCP tools, tests, docs, evals, forms and storage types from the manifest.
+- Signs and verifies manifests with Ed25519 over a canonical digest.
+
+## What it does not do
+
+- It is not an RPC framework, a package registry, or a new programming language.
+- It has no hosted registry service: a manifest is shared by URL or checkout path plus a digest.
+- It does not schedule or sandbox work itself; separate projects such as [Weft](https://github.com/Egoushka/weft) and [Loom](https://github.com/Egoushka/loom) consume manifests and execute actions.
+- The reference CLI requires Python 3.11+; generated code targets TypeScript, Python, Rust, C#, and Go.
 
 ## Why
 
@@ -16,8 +60,6 @@ Keel combines those pieces in one signed, content-addressed document and can wra
 - **proof-aware**: checks and signed records keyed by exact inputs
 - **agent-first**: descriptions, examples, evals, and a compact context pack source
 - **registry-free**: a URL or git path plus a digest is enough
-
-It is not an RPC framework, a package registry, or a new programming language.
 
 ## Layout
 
@@ -68,3 +110,7 @@ Levels are cumulative from `core`.
 ## Status
 
 Draft v1. Additive changes only within `v1`; breaking changes get a new major. The zero-dependency reference CLI lives in this repository under `src/keel/`. The separate [weft](https://github.com/Egoushka/weft) repository is an optional kernel that consumes manifests, and [loom](https://github.com/Egoushka/loom) runs their actions with content cache and signed proofs.
+
+## Help and feedback
+
+Questions, bug reports and ideas go to [issues](https://github.com/Egoushka/keel/issues). Paste the command you ran, the manifest if it is public, and the full output; the CLI's `--json` flag gives machine-readable diagnostics.
