@@ -67,4 +67,4 @@ Levels are cumulative from `core`.
 
 ## Status
 
-Draft v1. Additive changes only within `v1`; breaking changes get a new major. The zero-dependency reference CLI lives in this repository under `src/keel/`. The separate `weft` repository is an optional kernel that consumes manifests later.
+Draft v1. Additive changes only within `v1`; breaking changes get a new major. The zero-dependency reference CLI lives in this repository under `src/keel/`. The separate [weft](https://github.com/Egoushka/weft) repository is an optional kernel that consumes manifests, and [loom](https://github.com/Egoushka/loom) runs their actions with content cache and signed proofs.
