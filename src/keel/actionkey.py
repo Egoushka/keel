@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import glob
 import hashlib
 import stat
 from pathlib import Path
@@ -38,9 +39,12 @@ def tree_entries(root: Path, patterns: list[str]) -> list[dict[str, Any]]:
     matched: set[Path] = set()
     for pattern in patterns:
         _validate_pattern(pattern)
-        for candidate in base.glob(pattern):
+        for value in glob.glob(pattern, root_dir=base, recursive=True):
+            candidate = base / value
             relative = candidate.relative_to(base)
             if any(part in VCS_DIRS for part in relative.parts):
+                continue
+            if not candidate.exists() and not candidate.is_symlink():
                 continue
             if candidate.is_dir():
                 continue
