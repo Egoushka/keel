@@ -95,12 +95,12 @@ class ActionKeyTests(unittest.TestCase):
             action = manifest["actions"][0]
             self.assertEqual(
                 action_key(manifest, action, tree_digest(root, ["src/**"])),
-                "sha256:55e953f83146cc694656c4e548b564f989538cc799b473b64c0e9de8a5dd4bc4",
+                "sha256:18461703daa66ef47e8440b47e475fcc408a9ef635f2541f699e527dabc8643c",
             )
             manifest["actions"][0]["command"] = ["sh", "other.sh"]
             self.assertNotEqual(
                 action_key(manifest, action, tree_digest(root, ["src/**"])),
-                "sha256:55e953f83146cc694656c4e548b564f989538cc799b473b64c0e9de8a5dd4bc4",
+                "sha256:18461703daa66ef47e8440b47e475fcc408a9ef635f2541f699e527dabc8643c",
             )
 
     def test_tree_rejects_symlinks_escapes_and_hashes_empty_tree(self) -> None:

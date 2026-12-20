@@ -82,6 +82,7 @@ def action_key_fields(
         "command": list(action["command"]),
         "cwd": action.get("cwd", "."),
         "environment": {},
+        "outputs": sorted(action.get("outputs", [])),
         "purity": action["purity"],
         "repository": manifest["id"],
         "toolchain": sorted(action.get("toolchain", [])),
