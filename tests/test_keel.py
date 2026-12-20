@@ -19,6 +19,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
+from keel.actionkey import action_key, tree_digest, tree_entries  # noqa: E402
 from keel import ed25519  # noqa: E402
 from keel.canonical import canonical_json, digest_manifest  # noqa: E402
 from keel.cli import main as cli_main  # noqa: E402
@@ -70,6 +71,76 @@ class CanonicalJsonTests(unittest.TestCase):
         signed = copy.deepcopy(manifest)
         signed["provenance"] = {"digest": digest_manifest(manifest), "signatures": []}
         self.assertEqual(digest_manifest(signed), digest_manifest(manifest))
+
+
+class ActionKeyTests(unittest.TestCase):
+    def test_tree_entries_digest_and_action_key_are_stable(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "src").mkdir()
+            (root / "src" / "a.txt").write_text("hello\n", encoding="utf-8")
+            script = root / "src" / "run.sh"
+            script.write_text("#!/bin/sh\n", encoding="utf-8")
+            script.chmod(0o755)
+            (root / "src" / ".git").mkdir()
+            (root / "src" / ".git" / "ignored").write_text("no", encoding="utf-8")
+            entries = tree_entries(root, ["src/**"])
+            self.assertEqual([entry["path"] for entry in entries], ["src/a.txt", "src/run.sh"])
+            self.assertTrue(entries[1]["executable"])
+            self.assertEqual(
+                tree_digest(root, ["src/**"]),
+                "sha256:abd706510564c75bac30966229feaed5684db93675715f54ed6c8c5df214a3cc",
+            )
+            manifest = load_example("scanner.keel.json")
+            action = manifest["actions"][0]
+            self.assertEqual(
+                action_key(manifest, action, tree_digest(root, ["src/**"])),
+                "sha256:55e953f83146cc694656c4e548b564f989538cc799b473b64c0e9de8a5dd4bc4",
+            )
+            manifest["actions"][0]["command"] = ["sh", "other.sh"]
+            self.assertNotEqual(
+                action_key(manifest, action, tree_digest(root, ["src/**"])),
+                "sha256:55e953f83146cc694656c4e548b564f989538cc799b473b64c0e9de8a5dd4bc4",
+            )
+
+    def test_tree_rejects_symlinks_escapes_and_hashes_empty_tree(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "a.txt").write_text("a", encoding="utf-8")
+            (root / "link").symlink_to(root / "a.txt")
+            with self.assertRaisesRegex(ValueError, "symlink"):
+                tree_digest(root, ["**"])
+            with self.assertRaisesRegex(ValueError, "must not contain"):
+                tree_digest(root, ["../a.txt"])
+            self.assertEqual(
+                tree_digest(root, ["missing/**"]),
+                "sha256:" + __import__("hashlib").sha256(b"[]").hexdigest(),
+            )
+
+    def test_action_key_cli_reports_tree_and_key(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "src").mkdir()
+            (root / "src" / "a.txt").write_text("hello\n", encoding="utf-8")
+            manifest = copy.deepcopy(load_example("scanner.keel.json"))
+            manifest["actions"][0]["inputs"] = ["src/**"]
+            path = root / "keel.json"
+            path.write_text(json.dumps(manifest), encoding="utf-8")
+            out = io.StringIO()
+            with redirect_stdout(out):
+                code = cli_main(["action-key", str(path), "--action", "test"])
+            self.assertEqual(code, 0)
+            result = json.loads(out.getvalue())
+            self.assertEqual(result["action"], "test")
+            self.assertEqual(result["tree"], tree_digest(root, ["src/**"]))
+            self.assertEqual(
+                result["key"], action_key(manifest, manifest["actions"][0], result["tree"])
+            )
+            out = io.StringIO()
+            with redirect_stdout(out):
+                code = cli_main(["action-key", str(path), "--action", "missing"])
+            self.assertEqual(code, 1)
+            self.assertIn("keel.unknown_action", out.getvalue())
 
 
 class ValidatorTests(unittest.TestCase):

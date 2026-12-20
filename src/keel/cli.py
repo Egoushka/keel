@@ -9,9 +9,11 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from .actionkey import tree_digest
 from .canonical import canonical_json, digest_manifest
 from .diagnostics import diagnostics_from_errors
 from .generators import DEFAULT_TARGETS, LANGUAGES, TARGETS, generate_outputs
+from .actionkey import action_key as compute_action_key
 from .importers import export_openapi, import_mcp, import_openapi
 from .ir import build_ir, ir_digest
 from .signing import keygen, seed_from_text, sign_manifest
@@ -313,6 +315,53 @@ def command_gen(args: argparse.Namespace) -> int:
     return 0
 
 
+def command_action_key(args: argparse.Namespace) -> int:
+    manifest, errors, diagnostics = _validate_file(args.manifest)
+    if errors:
+        if getattr(args, "json", False):
+            _emit_json(diagnostics)
+        else:
+            _print_diagnostics(diagnostics)
+        return 1
+    action = next(
+        (item for item in manifest.get("actions", []) if item.get("name") == args.action),
+        None,
+    )
+    if action is None:
+        _print_diagnostics(
+            [
+                {
+                    "code": "keel.unknown_action",
+                    "severity": "error",
+                    "message": f"manifest has no action named {args.action!r}",
+                    "file": os.path.basename(args.manifest),
+                }
+            ]
+        )
+        return 1
+    default_root = (
+        None if args.manifest == "-" else str(Path(args.manifest).resolve().parent)
+    )
+    root = Path(args.root or default_root or ".")
+    try:
+        tree = tree_digest(root, action.get("inputs", []))
+    except ValueError as error:
+        _print_diagnostics(
+            [
+                {
+                    "code": "keel.invalid_tree",
+                    "severity": "error",
+                    "message": str(error),
+                    "file": os.path.basename(args.manifest),
+                }
+            ]
+        )
+        return 1
+    key = compute_action_key(manifest, action, tree)
+    _emit_json({"action": args.action, "key": key, "tree": tree})
+    return 0
+
+
 def command_keygen(args: argparse.Namespace) -> int:
     keys = keygen()
     if args.out:
@@ -447,6 +496,15 @@ def build_parser() -> argparse.ArgumentParser:
     gen.add_argument("--root", help="declared generated directory label in agent-map.json")
     gen.add_argument("--check", action="store_true")
     gen.set_defaults(func=command_gen)
+
+    action_key_parser = sub.add_parser(
+        "action-key", help="compute a content tree digest and action cache key"
+    )
+    action_key_parser.add_argument("manifest")
+    action_key_parser.add_argument("--action", required=True)
+    action_key_parser.add_argument("--root", help="repository root (default: manifest directory)")
+    action_key_parser.add_argument("--json", action="store_true")
+    action_key_parser.set_defaults(func=command_action_key)
 
     keygen_parser = sub.add_parser("keygen", help="generate an Ed25519 signing key")
     keygen_parser.add_argument("--out")

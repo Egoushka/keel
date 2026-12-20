@@ -37,6 +37,7 @@ Python 3.11+ standard library only; no install step is required from a checkout:
 ```bash
 PYTHONPATH=src python3 -m keel validate examples/scanner.keel.json --json
 PYTHONPATH=src python3 -m keel conformance examples/scanner.keel.json
+PYTHONPATH=src python3 -m keel action-key examples/scanner.keel.json --action test --root examples
 PYTHONPATH=src python3 -m keel ir examples/scanner.keel.json --digest
 PYTHONPATH=src python3 -m keel gen examples/scanner.keel.json --out generated --langs typescript,python
 PYTHONPATH=src python3 -m keel gen examples/scanner.keel.json --out generated --check

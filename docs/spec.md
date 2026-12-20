@@ -163,11 +163,16 @@ Optional action fields: `summary`, `description`, `cwd` (relative, no `..`),
   with `proof: required` produces a signed proof record: pass/fail keyed by
   `repo, tree, action name, command, toolchain, relevant environment, purity`.
 
-An action key is SHA-256 over canonical JSON of at least:
-`repository id + tree digest + action name + command argv + cwd + toolchain +
-declared environment + purity + declared input tree digest`. A record MUST NOT
-be reused when any key field differs. An infrastructure error is never stored
-as a verdict.
+An action key is SHA-256 over RFC 8785 canonical JSON of:
+`action`, `command`, `cwd` (default `"."`), `environment` (declared map, `{}`
+when none), `purity`, `repository` (the manifest `id`), sorted `toolchain`, and
+`tree`. The `tree` digest is SHA-256 over RFC 8785 canonical JSON of a sorted
+array of entries `{ "executable": bool, "hash": "sha256:<file bytes>",
+"path": "<POSIX relative path>", "size": <bytes> }` for every regular file
+matched by the action's `inputs` globs. VCS metadata directories (`.git`,
+`.hg`, `.svn`) are excluded; symlinks and paths escaping the repository root
+are refused. A record MUST NOT be reused when any key field differs. An
+infrastructure error is never stored as a verdict.
 
 `artifacts` is a list of `{ "name", "mediaType"?, "producedBy"?, "path"? }`
 describing named outputs. Names are unique. `producedBy` names a tool or action.
