@@ -1360,6 +1360,8 @@ def gen_agent_map(
             "proof": action.get("proof", "none"),
             "requires": action.get("requires", []),
             "toolchain": action.get("toolchain", []),
+            "environment": action.get("environment", {}),
+            "dependsOn": action.get("dependsOn", []),
         }
     proofs = sorted(
         action["name"] for action in ir["actions"] if action.get("proof") == "required"

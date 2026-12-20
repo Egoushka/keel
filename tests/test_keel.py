@@ -19,7 +19,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from keel.actionkey import action_key, tree_digest, tree_entries  # noqa: E402
+from keel.actionkey import action_key, action_key_fields, tree_digest, tree_entries  # noqa: E402
 from keel import ed25519  # noqa: E402
 from keel.canonical import canonical_json, digest_manifest  # noqa: E402
 from keel.cli import main as cli_main  # noqa: E402
@@ -102,6 +102,53 @@ class ActionKeyTests(unittest.TestCase):
                 action_key(manifest, action, tree_digest(root, ["src/**"])),
                 "sha256:18461703daa66ef47e8440b47e475fcc408a9ef635f2541f699e527dabc8643c",
             )
+
+    def test_action_environment_and_dependencies(self) -> None:
+        manifest = copy.deepcopy(load_example("scanner.keel.json"))
+        action = manifest["actions"][0]
+        tree = "sha256:" + "0" * 64
+        base_key = action_key(manifest, action, tree)
+        action["environment"] = {
+            "TOKEN": {"secret": "scanner.api_token"},
+            "MODE": {"value": "check"},
+        }
+        env_key = action_key(manifest, action, tree)
+        self.assertNotEqual(env_key, base_key)
+        fields = action_key_fields(manifest, action, tree)
+        self.assertEqual(
+            fields["environment"],
+            {"MODE": {"value": "check"}, "TOKEN": {"secret": "scanner.api_token"}},
+        )
+        self.assertNotIn("secretValue", json.dumps(fields))
+        action["environment"]["TOKEN"] = {"secret": "scanner.api_token_v2"}
+        self.assertNotEqual(action_key(manifest, action, tree), env_key)
+        self.assertEqual(validate_manifest(manifest), [])
+
+        action["environment"]["BAD-NAME"] = {"value": "x"}
+        action["environment"]["BOTH"] = {"value": "x", "secret": "y"}
+        action["environment"]["NEITHER"] = {}
+        errors = validate_manifest(manifest)
+        self.assertTrue(any("environment" in error for error in errors), errors)
+
+        graph = copy.deepcopy(load_example("scanner.keel.json"))
+        second = copy.deepcopy(graph["actions"][0])
+        second["name"] = "build"
+        graph["actions"].append(second)
+        graph["actions"][0]["dependsOn"] = ["build"]
+        self.assertEqual(validate_manifest(graph), [])
+        self.assertNotEqual(
+            action_key(graph, graph["actions"][0], tree),
+            action_key(load_example("scanner.keel.json"), second, tree),
+        )
+        graph["actions"][1]["dependsOn"] = ["test"]
+        errors = validate_manifest(graph)
+        self.assertTrue(any("cycle" in error for error in errors), errors)
+        graph["actions"][1]["dependsOn"] = ["missing"]
+        errors = validate_manifest(graph)
+        self.assertTrue(any("unknown action" in error for error in errors), errors)
+        graph["actions"][1]["dependsOn"] = ["build"]
+        errors = validate_manifest(graph)
+        self.assertTrue(any("itself" in error for error in errors), errors)
 
     def test_tree_rejects_symlinks_escapes_and_hashes_empty_tree(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

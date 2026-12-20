@@ -150,7 +150,8 @@ check, generate. An action MUST have a unique `name`, a `command` argv list,
 an `inputs` list of relative path globs (possibly empty), and `purity`.
 
 Optional action fields: `summary`, `description`, `cwd` (relative, no `..`),
-`outputs`, `cache`, `proof`, `requires`, `toolchain`, `timeoutSeconds`.
+`outputs`, `cache`, `proof`, `requires`, `toolchain`, `environment`,
+`dependsOn`, `timeoutSeconds`.
 
 - `command` is an argv list. Running through a shell MUST be explicit:
   `["sh", "-c", "..."]`.
@@ -162,11 +163,29 @@ Optional action fields: `summary`, `description`, `cwd` (relative, no `..`),
 - `proof` is `required`, `optional`, or `none` (default `none`). An action
   with `proof: required` produces a signed proof record: pass/fail keyed by
   `repo, tree, action name, command, toolchain, relevant environment, purity`.
+- `environment` is a map from variable names matching
+  `^[A-Za-z_][A-Za-z0-9_]*$` to an object containing exactly one of
+  `{ "value": "<public literal>" }` or `{ "secret": "<logical name>" }`.
+  `value` is public manifest data. `secret` names a secret-store item matching
+  `^[A-Za-z][A-Za-z0-9._-]{0,127}$` and MUST NOT carry a value. A host
+  resolves the item at execution time and injects the value only into the
+  action process environment; an unresolved secret fails before the process
+  starts. Secret values MUST NOT appear in manifests, action keys, proofs,
+  logs, or error messages. Only the binding (including the logical secret
+  name) enters the action key, so rotating a secret value does not invalidate
+  cached content while changing the binding or name does. Hosts MAY supply a
+  minimal runtime `PATH`; other variables come from declared bindings.
+- `dependsOn` is a unique array of action names in the same manifest. The
+  graph MUST be acyclic and MUST NOT reference a missing action or itself.
+  Dependencies run to success before the dependent action, and their outputs
+  remain in the workspace. Each action keeps its own key, cache, and proof; an
+  executor MAY also publish an aggregate graph digest over the ordered steps.
 
 An action key is SHA-256 over RFC 8785 canonical JSON of:
-`action`, `command`, `cwd` (default `"."`), `environment` (reserved; `{}`
-in v1 until a declared environment map is standardized), sorted `outputs`,
-`purity`, `repository` (the manifest `id`), sorted `toolchain`, and `tree`. The
+`action`, `command`, `cwd` (default `"."`), `environment` (declared bindings
+with public `value` entries and logical `secret` names; `{}` when absent), sorted
+`outputs`, `purity`, `repository` (the manifest `id`), sorted `toolchain`, and
+`tree`, plus sorted `dependsOn` when the dependency list is non-empty. The
 `tree` digest is SHA-256 over RFC 8785
 canonical JSON of a sorted
 array of entries `{ "executable": bool, "hash": "sha256:<file bytes>",

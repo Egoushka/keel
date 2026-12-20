@@ -264,8 +264,31 @@
           "type": "array",
           "items": { "type": "string", "pattern": "^[A-Za-z0-9_.+-]+@[^\\s]+$" }
         },
+        "environment": {
+          "type": "object",
+          "propertyNames": { "pattern": "^[A-Za-z_][A-Za-z0-9_]*$" },
+          "additionalProperties": { "$ref": "#/$defs/environmentBinding" }
+        },
+        "dependsOn": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "$ref": "#/$defs/toolName" }
+        },
         "timeoutSeconds": { "type": "integer", "minimum": 1 }
       },
+      "patternProperties": { "^x-[A-Za-z0-9_-]+$": true },
+      "additionalProperties": false
+    },
+    "environmentBinding": {
+      "type": "object",
+      "properties": {
+        "value": { "type": "string" },
+        "secret": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9._-]{0,127}$" }
+      },
+      "oneOf": [
+        { "required": ["value"] },
+        { "required": ["secret"] }
+      ],
       "patternProperties": { "^x-[A-Za-z0-9_-]+$": true },
       "additionalProperties": false
     },

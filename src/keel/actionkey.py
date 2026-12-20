@@ -74,20 +74,34 @@ def tree_digest(root: Path, patterns: list[str]) -> str:
     return "sha256:" + hashlib.sha256(canonical_bytes(entries)).hexdigest()
 
 
+def normalized_environment(action: dict[str, Any]) -> dict[str, dict[str, str]]:
+    environment: dict[str, dict[str, str]] = {}
+    for name, binding in sorted(action.get("environment", {}).items()):
+        if "secret" in binding:
+            environment[name] = {"secret": binding["secret"]}
+        else:
+            environment[name] = {"value": binding["value"]}
+    return environment
+
+
 def action_key_fields(
     manifest: dict[str, Any], action: dict[str, Any], tree: str
 ) -> dict[str, Any]:
-    return {
+    fields: dict[str, Any] = {
         "action": action["name"],
         "command": list(action["command"]),
         "cwd": action.get("cwd", "."),
-        "environment": {},  # reserved; {} in v1
+        "environment": normalized_environment(action),
         "outputs": sorted(action.get("outputs", [])),
         "purity": action["purity"],
         "repository": manifest["id"],
         "toolchain": sorted(action.get("toolchain", [])),
         "tree": tree,
     }
+    depends_on = sorted(action.get("dependsOn", []))
+    if depends_on:
+        fields["dependsOn"] = depends_on
+    return fields
 
 
 def action_key(manifest: dict[str, Any], action: dict[str, Any], tree: str) -> str:

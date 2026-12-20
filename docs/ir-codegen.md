@@ -33,7 +33,8 @@ Type    = { name, kind, fields?, variants?, items?, constraints?, description?,
 Tool    = { name, input, output, purity, effects, idempotent, requires,
             errors, bindings, examples, summary, description? }
 Action  = { name, command, cwd?, inputs, outputs, purity, cache, proof,
-            requires, toolchain?, timeoutSeconds?, summary? }
+            requires, toolchain?, environment?, dependsOn?, timeoutSeconds?,
+            summary? }
 ```
 
 A consumer MUST reject a manifest whose IR hash changes on two normalizations

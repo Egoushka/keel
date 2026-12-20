@@ -49,6 +49,7 @@ SECRET_NAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9._-]{0,127}$")
 HEADER_NAME_RE = re.compile(r"^[!#$%&'*+.^_`|~0-9A-Za-z-]+$")
 STATUS_KEY_RE = re.compile(r"^(?:[1-5]xx|default)$")
 PLACEHOLDER_RE = re.compile(r"\{([^{}]+)\}")
+ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
 class Validator:
@@ -59,6 +60,7 @@ class Validator:
         self.cap_names: set[str] = set()
         self.tool_names: set[str] = set()
         self.action_names: set[str] = set()
+        self.action_dependencies: dict[str, list[str]] = {}
         self.artifact_names: set[str] = set()
 
     def err(self, path: str, message: str) -> None:
@@ -502,6 +504,8 @@ class Validator:
                     "proof",
                     "requires",
                     "toolchain",
+                    "environment",
+                    "dependsOn",
                     "timeoutSeconds",
                 },
                 path,
@@ -543,10 +547,87 @@ class Validator:
                     isinstance(item, str) and TOOLCHAIN_RE.match(item) for item in toolchain
                 ):
                     self.err(f"{path}.toolchain", "must be name@version strings")
+            self.check_action_environment(action, path)
+            self.check_action_dependencies(action, path)
             if "timeoutSeconds" in action:
                 value = action["timeoutSeconds"]
                 if isinstance(value, bool) or not isinstance(value, int) or value < 1:
                     self.err(f"{path}.timeoutSeconds", "must be a positive integer")
+
+        self.check_action_graph()
+
+    def check_action_environment(self, action: dict[str, Any], path: str) -> None:
+        if "environment" not in action:
+            return
+        environment = action["environment"]
+        if not isinstance(environment, dict):
+            self.err(f"{path}.environment", "must be an object")
+            return
+        for name, binding in environment.items():
+            binding_path = f"{path}.environment.{name}"
+            if not isinstance(name, str) or not ENV_NAME_RE.match(name):
+                self.err(binding_path, "environment names must match [A-Za-z_][A-Za-z0-9_]*")
+                continue
+            if not isinstance(binding, dict):
+                self.err(binding_path, "must be an object with value or secret")
+                continue
+            self.check_keys(binding, {"value", "secret"}, binding_path)
+            has_value = "value" in binding
+            has_secret = "secret" in binding
+            if has_value == has_secret:
+                self.err(binding_path, "must declare exactly one of value or secret")
+            if has_value and not isinstance(binding["value"], str):
+                self.err(f"{binding_path}.value", "must be a string")
+            if has_secret:
+                secret = binding["secret"]
+                if not isinstance(secret, str) or not SECRET_NAME_RE.match(secret):
+                    self.err(f"{binding_path}.secret", "must be a logical secret name")
+
+    def check_action_dependencies(self, action: dict[str, Any], path: str) -> None:
+        name = action.get("name")
+        if "dependsOn" not in action:
+            return
+        depends_on = action["dependsOn"]
+        if not isinstance(depends_on, list) or not all(
+            isinstance(item, str) and DOTTED_RE.match(item) for item in depends_on
+        ):
+            self.err(f"{path}.dependsOn", "must be an array of action names")
+            return
+        if len(set(depends_on)) != len(depends_on):
+            self.err(f"{path}.dependsOn", "must not contain duplicates")
+        if isinstance(name, str):
+            self.action_dependencies[name] = list(depends_on)
+
+    def check_action_graph(self) -> None:
+        for name, dependencies in self.action_dependencies.items():
+            for dependency in dependencies:
+                if dependency not in self.action_names:
+                    self.err(
+                        f"actions.{name}.dependsOn",
+                        f"unknown action {dependency!r}",
+                    )
+                elif dependency == name:
+                    self.err(f"actions.{name}.dependsOn", "action may not depend on itself")
+        visiting: set[str] = set()
+        visited: set[str] = set()
+
+        def has_cycle(name: str) -> bool:
+            if name in visiting:
+                return True
+            if name in visited:
+                return False
+            visiting.add(name)
+            for dependency in self.action_dependencies.get(name, []):
+                if dependency in self.action_names and has_cycle(dependency):
+                    return True
+            visiting.remove(name)
+            visited.add(name)
+            return False
+
+        for name in sorted(self.action_dependencies):
+            if has_cycle(name):
+                self.err(f"actions.{name}.dependsOn", "action dependency graph contains a cycle")
+                break
 
     def check_artifacts(self) -> None:
         artifacts = self.m.get("artifacts", [])
