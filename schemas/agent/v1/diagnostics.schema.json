@@ -1,0 +1,51 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:keel:schema:agent:diagnostics:v1",
+  "title": "Keel agent diagnostics v1",
+  "type": "array",
+  "items": {
+    "type": "object",
+    "required": ["code", "severity", "message"],
+    "properties": {
+      "code": { "type": "string", "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)*$" },
+      "severity": { "enum": ["error", "warning", "info"] },
+      "message": { "type": "string", "minLength": 1 },
+      "file": { "type": "string", "minLength": 1 },
+      "span": {
+        "type": "object",
+        "required": ["line", "column"],
+        "properties": {
+          "line": { "type": "integer", "minimum": 1 },
+          "column": { "type": "integer", "minimum": 1 },
+          "endLine": { "type": "integer", "minimum": 1 },
+          "endColumn": { "type": "integer", "minimum": 1 }
+        },
+        "additionalProperties": false
+      },
+      "expected": { "type": "string" },
+      "found": { "type": "string" },
+      "fix": {
+        "type": "object",
+        "required": ["kind"],
+        "properties": {
+          "kind": { "enum": ["replace", "insert", "delete", "command"] },
+          "text": { "type": "string" }
+        },
+        "additionalProperties": false
+      },
+      "related": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "required": ["file"],
+          "properties": {
+            "file": { "type": "string", "minLength": 1 },
+            "line": { "type": "integer", "minimum": 1 }
+          },
+          "additionalProperties": false
+        }
+      }
+    },
+    "additionalProperties": false
+  }
+}

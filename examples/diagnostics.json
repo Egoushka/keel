@@ -1,0 +1,13 @@
+[
+  {
+    "code": "KEEL_TYPE_MISMATCH",
+    "severity": "error",
+    "message": "expected ScanInput, found bare string",
+    "file": "src/scan.ts",
+    "span": { "line": 14, "column": 9, "endLine": 14, "endColumn": 26 },
+    "expected": "ScanInput",
+    "found": "string",
+    "fix": { "kind": "replace", "text": "parseScanInput(value)" },
+    "related": [{ "file": "generated/types/ScanInput.ts", "line": 4 }]
+  }
+]

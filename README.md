@@ -1,0 +1,45 @@
+# Keel
+
+**keel/v1** is a small, transport-neutral manifest for everything a repository, tool, or service exposes to the rest of a computing estate: types, tools, actions, artifacts, capabilities, proof obligations, bindings, and agent guidance.
+
+One `keel.json` describes one independently versioned thing. Keep the file short enough to read; put long prose in linked docs.
+
+## Why
+
+OpenAPI describes HTTP endpoints. MCP lists callable tools. JSON Schema describes values. None of them says what a thing costs, what it may touch, which action produces which artifact, what must be proved, or how an agent should use it.
+
+Keel combines those pieces in one signed, content-addressed document and can wrap existing specs:
+
+- **transport-neutral**: CLI, HTTP/OpenAPI, MCP, WASM, native
+- **effect-aware**: purity, effects, idempotency, cacheability
+- **capability-aware**: declared requests, runtime grants intersected at execution
+- **proof-aware**: checks and signed records keyed by exact inputs
+- **agent-first**: descriptions, examples, evals, and a compact context pack source
+- **registry-free**: a URL or git path plus a digest is enough
+
+It is not an RPC framework, a package registry, or a new programming language.
+
+## Layout
+
+- [docs/spec.md](docs/spec.md) — normative `keel/v1` specification
+- [docs/ir-codegen.md](docs/ir-codegen.md) — typed IR, agent context, diagnostics, and code generation targets
+- [schemas/keel/v1/keel.schema.json](schemas/keel/v1/keel.schema.json) — JSON Schema 2020-12
+- [schemas/agent/v1/diagnostics.schema.json](schemas/agent/v1/diagnostics.schema.json) — structured feedback for agents
+- [examples/minimal.keel.json](examples/minimal.keel.json) — smallest complete manifest
+- [examples/scanner.keel.json](examples/scanner.keel.json) — tools, actions, capabilities, proofs, bindings
+
+## Conformance levels
+
+| Level | Adds | Useful for |
+|---|---|---|
+| `core` | identity, types, tools | describing what a thing is |
+| `bound` | a callable binding | generating clients, CLI, MCP tools |
+| `cached` | actions with purity, inputs, outputs, toolchain | reproducible builds and cache |
+| `verified` | proof action, manifest digest/signature | proof lookups instead of reruns |
+| `governed` | capabilities and `requires` | safe delegation to agents and workers |
+
+Levels are cumulative from `core`.
+
+## Status
+
+Draft v1. Additive changes only within `v1`; breaking changes get a new major. Reference implementations and the CLI live in separate repositories.

@@ -1,0 +1,50 @@
+{
+  "keel": "v1",
+  "id": "https://example.org/keel/minimal",
+  "name": "minimal",
+  "version": "0.1.0",
+  "summary": "Smallest useful Keel manifest: one typed tool with no effects.",
+  "license": "MIT",
+  "types": {
+    "EchoInput": {
+      "description": "A value to return.",
+      "schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["value"],
+        "properties": {
+          "value": { "type": "string" }
+        }
+      }
+    },
+    "EchoOutput": {
+      "description": "The returned value.",
+      "schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["value"],
+        "properties": {
+          "value": { "type": "string" }
+        }
+      }
+    }
+  },
+  "tools": [
+    {
+      "name": "echo",
+      "summary": "Return the input value unchanged.",
+      "input": "EchoInput",
+      "output": "EchoOutput",
+      "purity": "pure",
+      "effects": [],
+      "idempotent": true,
+      "bindings": [
+        { "kind": "cli", "command": ["example", "echo"] },
+        { "kind": "mcp", "tool": "echo" }
+      ],
+      "examples": [
+        { "input": { "value": "hello" }, "output": { "value": "hello" } }
+      ]
+    }
+  ]
+}
