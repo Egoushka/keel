@@ -1,0 +1,117 @@
+{
+  "keel": "v1",
+  "id": "https://example.org/estate/keel",
+  "name": "keel",
+  "version": "0.1.0",
+  "summary": "Keel reference validator, manifest schema, importers, and code generators.",
+  "license": "MIT",
+  "types": {
+    "ValidationRequest": {
+      "description": "A manifest path to validate.",
+      "schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "path"
+        ],
+        "properties": {
+          "path": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    },
+    "ValidationReport": {
+      "description": "Validation diagnostics as emitted by keel validate --json.",
+      "schema": {
+        "type": "array",
+        "items": {
+          "type": "object"
+        }
+      }
+    }
+  },
+  "tools": [
+    {
+      "name": "validate",
+      "summary": "Validate a keel/v1 manifest and return structured diagnostics.",
+      "input": "ValidationRequest",
+      "output": "ValidationReport",
+      "purity": "read",
+      "effects": [
+        "fs.read"
+      ],
+      "idempotent": true,
+      "requires": [
+        "workspace.read"
+      ],
+      "bindings": [
+        {
+          "kind": "cli",
+          "command": [
+            "python3",
+            "-m",
+            "keel",
+            "validate"
+          ]
+        }
+      ]
+    }
+  ],
+  "capabilities": {
+    "workspace.read": {
+      "kind": "fs.read",
+      "scope": "$workspace"
+    },
+    "workspace.write": {
+      "kind": "fs.write",
+      "scope": "$workspace"
+    },
+    "workspace.exec": {
+      "kind": "process.exec",
+      "scope": "$workspace"
+    }
+  },
+  "actions": [
+    {
+      "name": "validate",
+      "summary": "Validate this manifest and write the diagnostics artifact.",
+      "command": [
+        "sh",
+        "-c",
+        "set -eu\nmkdir -p out\npython3 -m keel validate keel.json --json > out/validation.json"
+      ],
+      "cwd": ".",
+      "inputs": [
+        "keel.json",
+        "schemas/**",
+        "src/**",
+        "examples/**"
+      ],
+      "outputs": [
+        "out/**"
+      ],
+      "purity": "effectful",
+      "cache": "content",
+      "proof": "required",
+      "requires": [
+        "workspace.read",
+        "workspace.write",
+        "workspace.exec"
+      ],
+      "environment": {
+        "PYTHONPATH": {
+          "value": "src"
+        },
+        "PYTHONDONTWRITEBYTECODE": {
+          "value": "1"
+        }
+      },
+      "toolchain": [
+        "python@3.11"
+      ],
+      "timeoutSeconds": 120
+    }
+  ]
+}
