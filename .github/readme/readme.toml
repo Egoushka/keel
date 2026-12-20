@@ -1,0 +1,22 @@
+# README system (Egoushka/ci readme-kit): the banner, the promise line and the demo are drawn from this file.
+name = "keel"
+promise = "One keel.json describes what a repository, tool or service exposes to other software and agents: types, tools, actions, capabilities, proofs and bindings."
+kind = "library"
+tags = ["Python 3.11+", "manifest", "JSON Schema", "code generation"]
+
+[demo]
+title = "validate a manifest, print an action key, and generate types"
+cols = 88
+
+[[demo.step]]
+cmd = "PYTHONPATH=src python3 -m keel validate examples/scanner.keel.json"
+
+[[demo.step]]
+cmd = "PYTHONPATH=src python3 -m keel action-key examples/scanner.keel.json --action test --root examples"
+
+[[demo.step]]
+cmd = "rm -rf /tmp/keel-readme-demo && PYTHONPATH=src python3 -m keel gen examples/scanner.keel.json --out /tmp/keel-readme-demo --langs python,typescript >/dev/null && cd /tmp/keel-readme-demo && find . -type f | sort"
+show = "1-8"
+
+[quickstart]
+image = "python:3.13"
