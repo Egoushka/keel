@@ -79,7 +79,15 @@ Order of priority. Every target should be implementable from the IR alone.
 
 Target languages listed above are priority, not exclusivity. A generator
 adapter is itself identified by name, version, and digest in the generated
-header and cache key.
+header and cache key. The reference Python target writes `keel_types.py`
+rather than `types.py` so an output directory on `sys.path` cannot shadow the
+Python standard library; JSON Schema files are emitted under `schemas/`
+including per-tool input/output schemas.
+
+Generated targets implemented by the reference generator: `map`, `types`
+(TypeScript, Python, Rust, C#, Go), `clients` (TypeScript, Python), `mocks`,
+`cli`, `mcp`, `tests`, `docs` (reference plus context pack), `evals`, `forms`,
+and `storage` only from explicit `x-storage` annotations.
 
 ### Agent map shape
 
