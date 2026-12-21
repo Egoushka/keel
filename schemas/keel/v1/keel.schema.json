@@ -274,7 +274,21 @@
           "uniqueItems": true,
           "items": { "$ref": "#/$defs/toolName" }
         },
-        "timeoutSeconds": { "type": "integer", "minimum": 1 }
+        "timeoutSeconds": { "type": "integer", "minimum": 1 },
+        "limits": { "$ref": "#/$defs/resourceLimits" }
+      },
+      "patternProperties": { "^x-[A-Za-z0-9_-]+$": true },
+      "additionalProperties": false
+    },
+    "resourceLimits": {
+      "type": "object",
+      "minProperties": 1,
+      "properties": {
+        "cpuSeconds": { "type": "integer", "minimum": 1 },
+        "memoryBytes": { "type": "integer", "minimum": 1 },
+        "fileSizeBytes": { "type": "integer", "minimum": 1 },
+        "openFiles": { "type": "integer", "minimum": 1 },
+        "processes": { "type": "integer", "minimum": 1 }
       },
       "patternProperties": { "^x-[A-Za-z0-9_-]+$": true },
       "additionalProperties": false

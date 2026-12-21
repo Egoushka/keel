@@ -507,6 +507,7 @@ class Validator:
                     "environment",
                     "dependsOn",
                     "timeoutSeconds",
+                    "limits",
                 },
                 path,
             )
@@ -553,8 +554,30 @@ class Validator:
                 value = action["timeoutSeconds"]
                 if isinstance(value, bool) or not isinstance(value, int) or value < 1:
                     self.err(f"{path}.timeoutSeconds", "must be a positive integer")
+            if "limits" in action:
+                self.check_resource_limits(action["limits"], f"{path}.limits")
 
         self.check_action_graph()
+
+    def check_resource_limits(self, limits: Any, path: str) -> None:
+        if not isinstance(limits, dict):
+            self.err(path, "must be an object")
+            return
+        allowed = {
+            "cpuSeconds",
+            "memoryBytes",
+            "fileSizeBytes",
+            "openFiles",
+            "processes",
+        }
+        self.check_keys(limits, allowed, path)
+        if not limits:
+            self.err(path, "must declare at least one limit")
+        for key, value in limits.items():
+            if key not in allowed:
+                continue
+            if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+                self.err(f"{path}.{key}", "must be a positive integer")
 
     def check_action_environment(self, action: dict[str, Any], path: str) -> None:
         if "environment" not in action:

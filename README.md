@@ -35,7 +35,7 @@ bash scripts/check.sh
 One `keel.json` describes one independently versioned thing. Keep the file short enough to read; put long prose in linked docs.
 
 - Describes values with JSON Schema and declares callable tools with input/output types.
-- Declares actions with purity, effects, idempotency, inputs, outputs, toolchain, timeout, capabilities and proof rules.
+- Declares actions with purity, effects, idempotency, inputs, outputs, toolchain, timeout, resource limits, capabilities and proof rules.
 - Computes deterministic content trees and normalized action keys, including declared environment bindings and dependency edges.
 - Imports OpenAPI and MCP specifications and exports OpenAPI 3.1 from HTTP bindings.
 - Generates deterministic maps, types, clients, mocks, CLIs, MCP tools, tests, docs, evals, forms and storage types from the manifest.
