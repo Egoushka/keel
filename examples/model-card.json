@@ -1,0 +1,60 @@
+{
+  "keel": "model-card/v1",
+  "id": "https://example.org/models/scout-no-tool",
+  "name": "scout-no-tool",
+  "version": "0.1.0",
+  "summary": "No-tool Scout reflex trained from verified harness traces; shadow candidate that never hard-routes.",
+  "description": "Hashed word and character n-gram features over the last user prompt classify whether the next harness action needs a tool at all. Trained offline from signed traces on the Foundry recipe scout-no-tool.toml. Starts in shadow mode; promotion requires fresh golden and OOD gates.",
+  "role": "scout",
+  "status": "candidate",
+  "license": "MIT",
+  "artifact": {
+    "format": "json",
+    "digest": "sha256:9f2c4e6a1b3d5f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f8",
+    "bytes": 4096,
+    "uri": "foundry://models/scout-no-tool/0.1.0.json",
+    "quantization": "ternary",
+    "runtime": "wheelhouse-reflex-hashed-linear-v1"
+  },
+  "interface": {
+    "task": "reflex.scout.no-tool",
+    "input": "hashed_prompt_features_v1",
+    "output": "binary.no_tool_vs_tool",
+    "labels": ["tool", "no_tool"],
+    "features": {
+      "kind": "hashed-word-char4gram",
+      "dimension": 4096,
+      "version": "v1"
+    }
+  },
+  "training": {
+    "recipe": "foundry/recipes/scout-no-tool.toml",
+    "traces": 5432,
+    "datasetDigest": "sha256:2a4c6e8a0b1d3f50718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8",
+    "splits": { "train": 5432, "val": 1122, "test": 964 },
+    "baseline": "keyword-v1",
+    "notes": "Only verified traces with local privacy labels enter training."
+  },
+  "evaluation": {
+    "suite": "real-turns-v1",
+    "golden": { "items": 964, "metric": "f1", "value": 0.5936 },
+    "ood": { "items": 964, "metric": "auc", "value": 0.848 },
+    "baseline": { "metric": "f1", "value": 0.2638 },
+    "thresholds": { "precision": 0.95, "recall": 0.4 },
+    "passed": false
+  },
+  "privacy": {
+    "label": "local",
+    "egress": "none",
+    "retainDays": 30,
+    "redaction": "digests-only"
+  },
+  "lineage": {
+    "base": null,
+    "parents": [],
+    "recipeDigest": "sha256:6b1e4f8a2c3d5e709182a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f8",
+    "datasetDigest": "sha256:2a4c6e8a0b1d3f50718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8"
+  },
+  "x-example": true,
+  "x-metric-note": "Quoted from the local real-turns-v1 audit of 964 held-out turns; Foundry re-evaluates before promotion."
+}

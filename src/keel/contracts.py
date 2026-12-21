@@ -1,0 +1,598 @@
+"""Model-card and trace contracts for keel/v1 (Foundry and Reflex Farm).
+
+Contracts follow the same provenance envelope as manifests: a ``provenance``
+object holds the digest of the body (canonical JSON without provenance) and
+zero or more Ed25519 signatures. Signature domains are separated per contract
+kind so a signature on a manifest can never be replayed as a trace.
+
+No external dependencies: structural validation is implemented here and the
+JSON Schemas under ``schemas/keel/v1`` document the same rules.
+"""
+
+from __future__ import annotations
+
+import copy
+import re
+from typing import Any, Callable
+
+from . import ed25519
+from .canonical import canonical_bytes
+from .signing import b64url_decode, b64url_encode, public_from_seed
+
+MODEL_CARD = "model-card"
+TRACE = "trace"
+CONTRACT_KINDS = (MODEL_CARD, TRACE)
+CONTRACT_VERSIONS = {
+    MODEL_CARD: "model-card/v1",
+    TRACE: "trace/v1",
+}
+
+ROLES = {
+    "conductor",
+    "scout",
+    "librarian",
+    "critic",
+    "scribe",
+    "smith",
+    "residual-prior",
+    "teacher",
+}
+TRACE_ROLES = ROLES | {"human", "runtime"}
+PRIVACY_LABELS = {"public", "local", "private", "confidential"}
+PRIVACY_EGRESS = {"none", "host", "approved"}
+MODEL_STATUSES = {"candidate", "shadow", "canary", "active", "retired", "failed"}
+ARTIFACT_FORMATS = {"json", "safetensors", "gguf", "onnx", "custom"}
+DECISION_SOURCES = {
+    "cache",
+    "retrieval",
+    "compiled",
+    "reflex",
+    "model",
+    "teacher",
+    "human",
+}
+
+NAME_RE = re.compile(r"^[a-z][a-z0-9._-]*$")
+VERSION_RE = re.compile(
+    r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)"
+    r"(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$"
+)
+URI_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:\S+$")
+HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
+SHA256_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
+KEY_RE = re.compile(r"^[A-Za-z0-9_-]{43}$")
+SIG_RE = re.compile(r"^[A-Za-z0-9_-]{86}$")
+TRACE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
+DATETIME_RE = re.compile(
+    r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$"
+)
+
+
+def contract_kind(document: Any) -> str | None:
+    """Return the contract kind declared by a document, or None."""
+    if not isinstance(document, dict):
+        return None
+    version = document.get("keel")
+    for kind, declared in CONTRACT_VERSIONS.items():
+        if version == declared:
+            return kind
+    return None
+
+
+def _is_number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+class _ContractValidator:
+    def __init__(self, document: Any):
+        self.m = document
+        self.errors: list[str] = []
+
+    def err(self, path: str, message: str) -> None:
+        self.errors.append(f"{path}: {message}" if path else message)
+
+    def check_keys(self, obj: dict[str, Any], allowed: set[str], path: str) -> None:
+        for key in obj:
+            if key not in allowed and not key.startswith("x-"):
+                self.err(path, f"unknown field {key!r}")
+
+    def string(
+        self,
+        obj: dict[str, Any],
+        key: str,
+        path: str,
+        *,
+        pattern: re.Pattern[str] | None = None,
+        nonempty: bool = True,
+        max_len: int | None = None,
+        required: bool = True,
+    ) -> str | None:
+        if key not in obj:
+            if required:
+                self.err(f"{path}.{key}" if path else key, "missing required field")
+            return None
+        value = obj[key]
+        if not isinstance(value, str) or (nonempty and not value):
+            self.err(f"{path}.{key}" if path else key, "must be a non-empty string")
+            return None
+        if max_len is not None and len(value) > max_len:
+            self.err(f"{path}.{key}" if path else key, f"must be at most {max_len} characters")
+        if pattern is not None and not pattern.match(value):
+            self.err(f"{path}.{key}" if path else key, "has an invalid format")
+            return None
+        return value
+
+    def boolean(self, obj: dict[str, Any], key: str, path: str, *, required: bool = True) -> None:
+        if key not in obj:
+            if required:
+                self.err(f"{path}.{key}" if path else key, "missing required field")
+            return
+        if not isinstance(obj[key], bool):
+            self.err(f"{path}.{key}" if path else key, "must be a boolean")
+
+    def integer(
+        self,
+        obj: dict[str, Any],
+        key: str,
+        path: str,
+        *,
+        minimum: int = 0,
+        required: bool = True,
+    ) -> None:
+        if key not in obj:
+            if required:
+                self.err(f"{path}.{key}" if path else key, "missing required field")
+            return
+        value = obj[key]
+        if isinstance(value, bool) or not isinstance(value, int):
+            self.err(f"{path}.{key}" if path else key, "must be an integer")
+        elif value < minimum:
+            self.err(f"{path}.{key}" if path else key, f"must be at least {minimum}")
+
+    def number(
+        self,
+        obj: dict[str, Any],
+        key: str,
+        path: str,
+        *,
+        minimum: float = 0.0,
+        maximum: float | None = None,
+        required: bool = True,
+    ) -> None:
+        if key not in obj:
+            if required:
+                self.err(f"{path}.{key}" if path else key, "missing required field")
+            return
+        value = obj[key]
+        if not _is_number(value):
+            self.err(f"{path}.{key}" if path else key, "must be a number")
+            return
+        if value < minimum:
+            self.err(f"{path}.{key}" if path else key, f"must be >= {minimum}")
+        if maximum is not None and value > maximum:
+            self.err(f"{path}.{key}" if path else key, f"must be <= {maximum}")
+
+    def enum(
+        self,
+        obj: dict[str, Any],
+        key: str,
+        allowed: set[str],
+        path: str,
+        *,
+        required: bool = True,
+    ) -> None:
+        if key not in obj:
+            if required:
+                self.err(f"{path}.{key}" if path else key, "missing required field")
+            return
+        value = obj[key]
+        if not isinstance(value, str) or value not in allowed:
+            self.err(
+                f"{path}.{key}" if path else key,
+                "must be one of: " + ", ".join(sorted(allowed)),
+            )
+
+    def object(self, obj: dict[str, Any], key: str, path: str, *, required: bool = True) -> dict[str, Any] | None:
+        label = f"{path}.{key}" if path else key
+        if key not in obj:
+            if required:
+                self.err(label, "missing required field")
+            return None
+        value = obj[key]
+        if not isinstance(value, dict):
+            self.err(label, "must be an object")
+            return None
+        return value
+
+    def array(self, obj: dict[str, Any], key: str, path: str, *, required: bool = True) -> list[Any] | None:
+        label = f"{path}.{key}" if path else key
+        if key not in obj:
+            if required:
+                self.err(label, "missing required field")
+            return None
+        value = obj[key]
+        if not isinstance(value, list):
+            self.err(label, "must be an array")
+            return None
+        return value
+
+    def privacy(self, obj: dict[str, Any], path: str, *, required: bool = True) -> None:
+        privacy = self.object(obj, "privacy", path, required=required)
+        if privacy is None:
+            return
+        p = f"{path}.privacy" if path else "privacy"
+        self.check_keys(privacy, {"label", "egress", "retainDays", "redaction"}, p)
+        self.enum(privacy, "label", PRIVACY_LABELS, p)
+        self.enum(privacy, "egress", PRIVACY_EGRESS, p)
+        self.integer(privacy, "retainDays", p, minimum=1, required=False)
+        self.string(privacy, "redaction", p, required=False)
+
+    def provenance(self, path: str) -> None:
+        if not isinstance(self.m, dict) or "provenance" not in self.m:
+            return
+        provenance = self.m["provenance"]
+        p = f"{path}.provenance" if path else "provenance"
+        if not isinstance(provenance, dict):
+            self.err(p, "must be an object")
+            return
+        self.check_keys(provenance, {"digest", "signatures"}, p)
+        digest = provenance.get("digest")
+        kind = contract_kind(self.m)
+        if digest is not None:
+            if not isinstance(digest, str) or not SHA256_RE.match(digest):
+                self.err(f"{p}.digest", "must be sha256:<64 lowercase hex>")
+            elif kind is not None:
+                expected = contract_digest(kind, self.m)
+                if digest != expected:
+                    self.err(f"{p}.digest", f"does not match contract digest {expected}")
+        signatures = provenance.get("signatures", [])
+        if not isinstance(signatures, list):
+            self.err(f"{p}.signatures", "must be an array")
+            return
+        if signatures and digest is None:
+            self.err(f"{p}.digest", "required when signatures are present")
+        for index, sig in enumerate(signatures):
+            sp = f"{p}.signatures[{index}]"
+            if not isinstance(sig, dict):
+                self.err(sp, "must be an object")
+                continue
+            self.check_keys(sig, {"alg", "key", "sig", "publisher", "signedAt"}, sp)
+            if sig.get("alg") != "ed25519":
+                self.err(f"{sp}.alg", "must be ed25519")
+            if not isinstance(sig.get("key"), str) or not KEY_RE.match(sig["key"]):
+                self.err(f"{sp}.key", "must be base64url raw 32-byte key without padding")
+            if not isinstance(sig.get("sig"), str) or not SIG_RE.match(sig["sig"]):
+                self.err(f"{sp}.sig", "must be base64url raw 64-byte signature without padding")
+            for key in ("publisher", "signedAt"):
+                if key in sig and not isinstance(sig[key], str):
+                    self.err(f"{sp}.{key}", "must be a string")
+            if (
+                kind is not None
+                and isinstance(digest, str)
+                and SHA256_RE.match(digest)
+                and isinstance(sig.get("key"), str)
+                and isinstance(sig.get("sig"), str)
+                and KEY_RE.match(sig["key"])
+                and SIG_RE.match(sig["sig"])
+            ):
+                try:
+                    public = b64url_decode(sig["key"])
+                    signature = b64url_decode(sig["sig"])
+                    message = _signature_message(kind, digest)
+                    if not ed25519.verify(public, message, signature):
+                        self.err(f"{sp}.sig", "ed25519 signature does not verify")
+                except Exception:
+                    self.err(f"{sp}.sig", "ed25519 signature is malformed")
+
+
+def _signature_message(kind: str, digest: str) -> bytes:
+    return b"keel/v1/" + kind.encode("ascii") + b"\n" + digest[7:].encode("ascii")
+
+
+def _validate_model_card(document: Any) -> list[str]:
+    v = _ContractValidator(document)
+    if not isinstance(document, dict):
+        v.err("", "model card must be a JSON object")
+        return v.errors
+    allowed = {
+        "keel",
+        "id",
+        "name",
+        "version",
+        "summary",
+        "description",
+        "role",
+        "status",
+        "license",
+        "artifact",
+        "interface",
+        "training",
+        "evaluation",
+        "privacy",
+        "lineage",
+        "provenance",
+    }
+    v.check_keys(document, allowed, "")
+    for key in ("keel", "id", "name", "version", "summary", "role", "status", "license", "artifact", "interface", "evaluation", "privacy"):
+        if key not in document:
+            v.err("", f"missing required field {key!r}")
+    if document.get("keel") != CONTRACT_VERSIONS[MODEL_CARD]:
+        v.err("keel", f"must be {CONTRACT_VERSIONS[MODEL_CARD]!r}")
+    v.string(document, "id", "", pattern=URI_RE)
+    v.string(document, "name", "", pattern=NAME_RE)
+    v.string(document, "version", "", pattern=VERSION_RE)
+    v.string(document, "summary", "", max_len=240)
+    v.string(document, "description", "", required=False)
+    v.string(document, "license", "")
+    v.enum(document, "role", ROLES, "")
+    v.enum(document, "status", MODEL_STATUSES, "")
+
+    artifact = v.object(document, "artifact", "")
+    if artifact is not None:
+        v.check_keys(artifact, {"format", "digest", "bytes", "uri", "quantization", "runtime", "entrypoint"}, "artifact")
+        v.enum(artifact, "format", ARTIFACT_FORMATS, "artifact")
+        v.string(artifact, "digest", "artifact", pattern=SHA256_RE)
+        v.integer(artifact, "bytes", "artifact", minimum=1)
+        v.string(artifact, "uri", "artifact", required=False)
+        v.string(artifact, "quantization", "artifact", required=False)
+        v.string(artifact, "runtime", "artifact", required=False)
+        v.string(artifact, "entrypoint", "artifact", required=False)
+
+    interface = v.object(document, "interface", "")
+    if interface is not None:
+        v.check_keys(interface, {"task", "input", "output", "labels", "features"}, "interface")
+        v.string(interface, "task", "interface")
+        v.string(interface, "input", "interface")
+        v.string(interface, "output", "interface")
+        labels = v.array(interface, "labels", "interface")
+        if labels is not None:
+            if not labels:
+                v.err("interface.labels", "must not be empty")
+            seen: set[str] = set()
+            for index, label in enumerate(labels):
+                if not isinstance(label, str) or not label:
+                    v.err(f"interface.labels[{index}]", "must be a non-empty string")
+                elif label in seen:
+                    v.err(f"interface.labels[{index}]", "duplicate label")
+                else:
+                    seen.add(label)
+        features = v.object(interface, "features", "interface")
+        if features is not None:
+            v.check_keys(features, {"kind", "dimension", "version"}, "interface.features")
+            v.string(features, "kind", "interface.features")
+            v.integer(features, "dimension", "interface.features", minimum=1)
+            v.string(features, "version", "interface.features")
+
+    training = v.object(document, "training", "", required=False)
+    if training is not None:
+        v.check_keys(training, {"recipe", "traces", "datasetDigest", "splits", "baseline", "notes"}, "training")
+        v.string(training, "recipe", "training")
+        v.integer(training, "traces", "training", minimum=0)
+        v.string(training, "datasetDigest", "training", pattern=SHA256_RE, required=False)
+        v.string(training, "baseline", "training", required=False)
+        v.string(training, "notes", "training", required=False)
+        splits = v.object(training, "splits", "training", required=False)
+        if splits is not None:
+            v.check_keys(splits, {"train", "val", "test"}, "training.splits")
+            for key in ("train", "val", "test"):
+                v.integer(splits, key, "training.splits", minimum=0, required=False)
+
+    evaluation = v.object(document, "evaluation", "")
+    if evaluation is not None:
+        v.check_keys(evaluation, {"suite", "golden", "ood", "baseline", "thresholds", "passed"}, "evaluation")
+        v.string(evaluation, "suite", "evaluation")
+        v.boolean(evaluation, "passed", "evaluation")
+        for split in ("golden", "ood"):
+            result = v.object(evaluation, split, "evaluation")
+            if result is None:
+                continue
+            rp = f"evaluation.{split}"
+            v.check_keys(result, {"items", "metric", "value"}, rp)
+            v.integer(result, "items", rp, minimum=1)
+            v.string(result, "metric", rp)
+            v.number(result, "value", rp, minimum=0.0, maximum=1.0)
+        baseline = v.object(evaluation, "baseline", "evaluation", required=False)
+        if baseline is not None:
+            v.check_keys(baseline, {"metric", "value"}, "evaluation.baseline")
+            v.string(baseline, "metric", "evaluation.baseline")
+            v.number(baseline, "value", "evaluation.baseline", minimum=0.0, maximum=1.0)
+        thresholds = v.object(evaluation, "thresholds", "evaluation", required=False)
+        if thresholds is not None:
+            for metric, value in thresholds.items():
+                if not isinstance(metric, str) or not metric:
+                    v.err("evaluation.thresholds", "metric names must be non-empty strings")
+                if not _is_number(value):
+                    v.err(f"evaluation.thresholds.{metric}", "must be a number")
+
+    v.privacy(document, "")
+    lineage = v.object(document, "lineage", "", required=False)
+    if lineage is not None:
+        v.check_keys(lineage, {"base", "parents", "recipeDigest", "datasetDigest"}, "lineage")
+        if "base" in lineage and lineage["base"] is not None and not isinstance(lineage["base"], str):
+            v.err("lineage.base", "must be a string or null")
+        parents = v.array(lineage, "parents", "lineage", required=False)
+        if parents is not None:
+            for index, parent in enumerate(parents):
+                if not isinstance(parent, str) or not parent:
+                    v.err(f"lineage.parents[{index}]", "must be a non-empty string")
+        v.string(lineage, "recipeDigest", "lineage", pattern=SHA256_RE, required=False)
+        v.string(lineage, "datasetDigest", "lineage", pattern=SHA256_RE, required=False)
+
+    v.provenance("")
+    return v.errors
+
+
+def _validate_trace(document: Any) -> list[str]:
+    v = _ContractValidator(document)
+    if not isinstance(document, dict):
+        v.err("", "trace must be a JSON object")
+        return v.errors
+    allowed = {
+        "keel",
+        "id",
+        "at",
+        "actor",
+        "task",
+        "decision",
+        "outcome",
+        "feedback",
+        "privacy",
+        "provenance",
+    }
+    v.check_keys(document, allowed, "")
+    for key in ("keel", "id", "at", "actor", "task", "decision", "outcome", "privacy"):
+        if key not in document:
+            v.err("", f"missing required field {key!r}")
+    if document.get("keel") != CONTRACT_VERSIONS[TRACE]:
+        v.err("keel", f"must be {CONTRACT_VERSIONS[TRACE]!r}")
+    v.string(document, "id", "", pattern=TRACE_ID_RE)
+    v.string(document, "at", "", pattern=DATETIME_RE)
+
+    actor = v.object(document, "actor", "")
+    if actor is not None:
+        v.check_keys(actor, {"role", "model", "runtime", "version"}, "actor")
+        v.enum(actor, "role", TRACE_ROLES, "actor")
+        v.string(actor, "model", "actor")
+        v.string(actor, "runtime", "actor")
+        v.string(actor, "version", "actor", required=False)
+
+    task = v.object(document, "task", "")
+    if task is not None:
+        v.check_keys(task, {"id", "promptDigest", "featuresDigest", "tokenCount", "session", "kind"}, "task")
+        v.string(task, "id", "task")
+        v.string(task, "promptDigest", "task", pattern=SHA256_RE)
+        v.string(task, "featuresDigest", "task", pattern=SHA256_RE, required=False)
+        v.integer(task, "tokenCount", "task", minimum=0)
+        v.string(task, "session", "task", required=False)
+        v.string(task, "kind", "task", required=False)
+
+    decision = v.object(document, "decision", "")
+    if decision is not None:
+        v.check_keys(decision, {"action", "label", "score", "abstained", "source", "latencyMs", "reason", "model"}, "decision")
+        v.string(decision, "action", "decision")
+        v.string(decision, "label", "decision")
+        v.number(decision, "score", "decision", minimum=0.0, maximum=1.0)
+        v.boolean(decision, "abstained", "decision")
+        v.enum(decision, "source", DECISION_SOURCES, "decision")
+        v.number(decision, "latencyMs", "decision", minimum=0.0)
+        v.string(decision, "reason", "decision", required=False)
+        v.string(decision, "model", "decision", required=False)
+
+    outcome = v.object(document, "outcome", "")
+    if outcome is not None:
+        v.check_keys(outcome, {"verified", "verifier", "proofDigest", "accepted", "costUsd", "latencyMs", "error"}, "outcome")
+        v.boolean(outcome, "verified", "outcome")
+        v.string(outcome, "verifier", "outcome")
+        v.string(outcome, "proofDigest", "outcome", pattern=SHA256_RE, required=False)
+        v.boolean(outcome, "accepted", "outcome", required=False)
+        v.number(outcome, "costUsd", "outcome", minimum=0.0)
+        v.number(outcome, "latencyMs", "outcome", minimum=0.0, required=False)
+        v.string(outcome, "error", "outcome", required=False)
+
+    feedback = v.object(document, "feedback", "", required=False)
+    if feedback is not None:
+        v.check_keys(feedback, {"accepted", "quality", "labels"}, "feedback")
+        v.boolean(feedback, "accepted", "feedback", required=False)
+        v.number(feedback, "quality", "feedback", minimum=0.0, maximum=1.0, required=False)
+        labels = v.array(feedback, "labels", "feedback", required=False)
+        if labels is not None:
+            for index, label in enumerate(labels):
+                if not isinstance(label, str) or not label:
+                    v.err(f"feedback.labels[{index}]", "must be a non-empty string")
+
+    v.privacy(document, "")
+    v.provenance("")
+    return v.errors
+
+
+def validate_model_card(document: Any) -> list[str]:
+    return _validate_model_card(document)
+
+
+def validate_trace(document: Any) -> list[str]:
+    return _validate_trace(document)
+
+
+def validate_contract(document: Any, kind: str | None = None) -> list[str]:
+    """Validate a contract document. Raises ValueError for an unknown kind."""
+    if kind is None:
+        kind = contract_kind(document)
+    if kind == MODEL_CARD:
+        errors = _validate_model_card(document)
+    elif kind == TRACE:
+        errors = _validate_trace(document)
+    else:
+        return [f"keel: must be {CONTRACT_VERSIONS[MODEL_CARD]!r} or {CONTRACT_VERSIONS[TRACE]!r}"]
+    if isinstance(document, dict) and kind is not None:
+        declared = contract_kind(document)
+        if declared is not None and declared != kind:
+            errors.insert(0, f"keel: document is a {declared} contract, not {kind}")
+    return errors
+
+
+def contract_body(document: dict[str, Any]) -> dict[str, Any]:
+    return {key: value for key, value in document.items() if key != "provenance"}
+
+
+def contract_digest(kind: str, document: dict[str, Any]) -> str:
+    """Return sha256:<hex> of the canonical body without provenance."""
+    import hashlib
+
+    if kind not in CONTRACT_KINDS:
+        raise ValueError(f"unknown contract kind {kind!r}")
+    raw = canonical_bytes(contract_body(document))
+    return "sha256:" + hashlib.sha256(raw).hexdigest()
+
+
+def sign_contract(
+    kind: str,
+    document: dict[str, Any],
+    seed: bytes,
+    *,
+    publisher: str | None = None,
+    signed_at: str | None = None,
+) -> dict[str, Any]:
+    """Return a copy of ``document`` with a fresh provenance envelope."""
+    if kind not in CONTRACT_KINDS:
+        raise ValueError(f"unknown contract kind {kind!r}")
+    body = contract_body(document)
+    errors = validate_contract(body, kind)
+    if errors:
+        raise ValueError("; ".join(errors))
+    digest = contract_digest(kind, body)
+    signature = ed25519.sign(seed, _signature_message(kind, digest))
+    record: dict[str, Any] = {
+        "alg": "ed25519",
+        "key": public_from_seed(seed),
+        "sig": b64url_encode(signature),
+    }
+    if publisher:
+        record["publisher"] = publisher
+    if signed_at:
+        record["signedAt"] = signed_at
+    signed = copy.deepcopy(body)
+    signed["provenance"] = {"digest": digest, "signatures": [record]}
+    return signed
+
+
+def verify_contract(document: Any, kind: str | None = None) -> dict[str, Any]:
+    """Validate a contract and summarize its provenance for CLI output."""
+    resolved = kind or contract_kind(document)
+    errors = validate_contract(document, resolved)
+    digest = None
+    signatures = 0
+    if isinstance(document, dict):
+        provenance = document.get("provenance")
+        if isinstance(provenance, dict):
+            if isinstance(provenance.get("digest"), str):
+                digest = provenance["digest"]
+            if isinstance(provenance.get("signatures"), list):
+                signatures = len(provenance["signatures"])
+    return {
+        "ok": not errors,
+        "kind": resolved,
+        "digest": digest,
+        "signatures": signatures,
+        "validSignatures": 0 if errors else signatures,
+        "errors": errors,
+    }

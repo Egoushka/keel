@@ -11,6 +11,15 @@ from typing import Any
 
 from .actionkey import tree_digest
 from .canonical import canonical_json, digest_manifest
+from .contracts import (
+    CONTRACT_KINDS,
+    contract_body,
+    contract_digest,
+    contract_kind,
+    sign_contract,
+    validate_contract,
+    verify_contract,
+)
 from .diagnostics import diagnostics_from_errors
 from .generators import DEFAULT_TARGETS, LANGUAGES, TARGETS, generate_outputs
 from .actionkey import action_key as compute_action_key
@@ -440,6 +449,101 @@ def command_verify(args: argparse.Namespace) -> int:
     return 1 if errors else 0
 
 
+def _load_contract_file(path: str) -> tuple[Any, str]:
+    try:
+        document = _load_json(path)
+    except ValueError as error:
+        raise ValueError(str(error)) from error
+    return document, "stdin" if path == "-" else os.path.basename(path)
+
+
+def _contract_kind_arg(kind: str | None, document: Any) -> str | None:
+    if kind:
+        return kind
+    return contract_kind(document)
+
+
+def _print_contract_errors(errors: list[str], label: str, json_output: bool) -> int:
+    diagnostics = diagnostics_from_errors(errors, label)
+    if json_output:
+        _emit_json(diagnostics)
+    else:
+        _print_diagnostics(diagnostics)
+    return 1
+
+
+def command_contract_validate(args: argparse.Namespace) -> int:
+    try:
+        document, label = _load_contract_file(args.path)
+    except ValueError as error:
+        return _print_contract_errors([str(error)], args.path, args.json)
+    kind = _contract_kind_arg(args.kind, document)
+    errors = validate_contract(document, kind)
+    if errors:
+        return _print_contract_errors(errors, label, args.json)
+    if args.json:
+        _emit_json({"ok": True, "kind": kind, "diagnostics": []})
+    else:
+        sys.stdout.write(f"ok: valid {kind} contract\n")
+    return 0
+
+
+def command_contract_digest(args: argparse.Namespace) -> int:
+    try:
+        document, label = _load_contract_file(args.path)
+    except ValueError as error:
+        return _print_contract_errors([str(error)], args.path, args.json)
+    kind = _contract_kind_arg(args.kind, document)
+    errors = validate_contract(document, kind)
+    if errors:
+        return _print_contract_errors(errors, label, args.json)
+    assert kind is not None
+    sys.stdout.write(contract_digest(kind, document) + "\n")
+    return 0
+
+
+def command_contract_sign(args: argparse.Namespace) -> int:
+    try:
+        document, label = _load_contract_file(args.path)
+    except ValueError as error:
+        return _print_contract_errors([str(error)], args.path, args.json)
+    if not isinstance(document, dict):
+        return _print_contract_errors(["contract must be a JSON object"], label, args.json)
+    kind = _contract_kind_arg(args.kind, document)
+    if kind not in CONTRACT_KINDS:
+        return _print_contract_errors(
+            ["keel: must be 'model-card/v1' or 'trace/v1'"], label, args.json
+        )
+    body = contract_body(document)
+    errors = validate_contract(body, kind)
+    if errors:
+        return _print_contract_errors(errors, label, args.json)
+    try:
+        seed = seed_from_text(_read_text(args.key))
+    except (OSError, ValueError, json.JSONDecodeError) as error:
+        sys.stderr.write(f"cannot read key: {error}\n")
+        return 1
+    try:
+        signed = sign_contract(
+            kind, body, seed, publisher=args.publisher, signed_at=args.signed_at
+        )
+    except ValueError as error:
+        return _print_contract_errors([str(error)], label, args.json)
+    _write_output(signed, args.out)
+    return 0
+
+
+def command_contract_verify(args: argparse.Namespace) -> int:
+    try:
+        document, _ = _load_contract_file(args.path)
+    except ValueError as error:
+        _emit_json({"ok": False, "kind": args.kind, "digest": None, "signatures": 0, "validSignatures": 0, "errors": [str(error)]})
+        return 1
+    result = verify_contract(document, args.kind)
+    _emit_json(result)
+    return 0 if result["ok"] else 1
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="keel",
@@ -521,6 +625,36 @@ def build_parser() -> argparse.ArgumentParser:
     verify = sub.add_parser("verify", help="verify a manifest digest and signatures")
     verify.add_argument("manifest")
     verify.set_defaults(func=command_verify)
+
+    contract = sub.add_parser("contract", help="validate, sign, and verify model cards and traces")
+    csub = contract.add_subparsers(dest="contract_command", required=True)
+
+    c_validate = csub.add_parser("validate", help="validate a model-card/v1 or trace/v1 document")
+    c_validate.add_argument("path")
+    c_validate.add_argument("--kind", choices=list(CONTRACT_KINDS), default=None)
+    c_validate.add_argument("--json", action="store_true")
+    c_validate.set_defaults(func=command_contract_validate)
+
+    c_digest = csub.add_parser("digest", help="print the contract content digest")
+    c_digest.add_argument("path")
+    c_digest.add_argument("--kind", choices=list(CONTRACT_KINDS), default=None)
+    c_digest.add_argument("--json", action="store_true")
+    c_digest.set_defaults(func=command_contract_digest)
+
+    c_sign = csub.add_parser("sign", help="sign a model-card/v1 or trace/v1 document")
+    c_sign.add_argument("path")
+    c_sign.add_argument("--key", required=True)
+    c_sign.add_argument("--out")
+    c_sign.add_argument("--kind", choices=list(CONTRACT_KINDS), default=None)
+    c_sign.add_argument("--publisher")
+    c_sign.add_argument("--signed-at")
+    c_sign.add_argument("--json", action="store_true")
+    c_sign.set_defaults(func=command_contract_sign)
+
+    c_verify = csub.add_parser("verify", help="verify a contract digest and signatures")
+    c_verify.add_argument("path")
+    c_verify.add_argument("--kind", choices=list(CONTRACT_KINDS), default=None)
+    c_verify.set_defaults(func=command_contract_verify)
 
     return parser
 

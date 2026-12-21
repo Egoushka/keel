@@ -23,6 +23,13 @@ from keel.actionkey import action_key, action_key_fields, tree_digest, tree_entr
 from keel import ed25519  # noqa: E402
 from keel.canonical import canonical_json, digest_manifest  # noqa: E402
 from keel.cli import main as cli_main  # noqa: E402
+from keel.contracts import (  # noqa: E402
+    contract_digest,
+    contract_kind,
+    sign_contract,
+    validate_contract,
+    verify_contract,
+)
 from keel.diagnostics import diagnostics_from_errors  # noqa: E402
 from keel.generators import generate_outputs  # noqa: E402
 from keel.importers import export_openapi, import_mcp, import_openapi  # noqa: E402
@@ -1642,6 +1649,169 @@ class GeneratedTransportTests(unittest.TestCase):
         with self.assertRaises(self.client_module.KeelHttpError) as raised:
             self.transport.stream("fetch_item", self._item_input())
         self.assertEqual(raised.exception.code, "keel.http.not_streaming")
+
+
+class ContractTests(unittest.TestCase):
+    def test_examples_validate_and_kind_is_inferred(self) -> None:
+        card = load_example("model-card.json")
+        trace = load_example("trace.json")
+        self.assertEqual(validate_contract(card), [])
+        self.assertEqual(validate_contract(trace), [])
+        self.assertEqual(contract_kind(card), "model-card")
+        self.assertEqual(contract_kind(trace), "trace")
+        self.assertEqual(validate_contract({"keel": "v1"}), [
+            "keel: must be 'model-card/v1' or 'trace/v1'"
+        ])
+        self.assertEqual(
+            validate_contract(trace, "model-card")[0],
+            "keel: document is a trace contract, not model-card",
+        )
+
+    def test_model_card_rejects_bad_fields(self) -> None:
+        base = load_example("model-card.json")
+        cases = [
+            (lambda d: d.update({"role": "chatbot"}), "role"),
+            (lambda d: d.update({"status": "live"}), "status"),
+            (lambda d: d.pop("artifact"), "artifact"),
+            (lambda d: d["artifact"].update({"bytes": 0}), "artifact.bytes"),
+            (lambda d: d["artifact"].update({"digest": "sha256:abc"}), "artifact.digest"),
+            (lambda d: d["interface"].update({"labels": ["a", "a"]}), "labels"),
+            (lambda d: d["interface"]["features"].update({"dimension": 0}), "dimension"),
+            (lambda d: d["evaluation"]["golden"].update({"value": 1.2}), "golden.value"),
+            (lambda d: d["privacy"].update({"label": "world"}), "privacy.label"),
+            (lambda d: d.update({"extra": 1}), "unknown field"),
+        ]
+        for mutate, needle in cases:
+            document = copy.deepcopy(base)
+            mutate(document)
+            errors = validate_contract(document)
+            self.assertTrue(any(needle in error for error in errors), (needle, errors))
+        extended = copy.deepcopy(base)
+        extended["x-note"] = "allowed"
+        self.assertEqual(validate_contract(extended), [])
+
+    def test_trace_rejects_bad_fields(self) -> None:
+        base = load_example("trace.json")
+        cases = [
+            (lambda d: d.update({"at": "yesterday"}), "at"),
+            (lambda d: d["actor"].update({"role": "bot"}), "actor.role"),
+            (lambda d: d["decision"].update({"score": -0.1}), "decision.score"),
+            (lambda d: d["decision"].update({"source": "magic"}), "decision.source"),
+            (lambda d: d["outcome"].update({"costUsd": -1}), "outcome.costUsd"),
+            (lambda d: d.pop("outcome"), "outcome"),
+            (lambda d: d.update({"extra": 1}), "unknown field"),
+            (lambda d: d["decision"].pop("abstained"), "abstained"),
+        ]
+        for mutate, needle in cases:
+            document = copy.deepcopy(base)
+            mutate(document)
+            errors = validate_contract(document)
+            self.assertTrue(any(needle in error for error in errors), (needle, errors))
+
+    def test_sign_tamper_and_cross_kind_rejection(self) -> None:
+        seed = seed_from_text(keygen()["seedHex"])
+        card = load_example("model-card.json")
+        trace = load_example("trace.json")
+        digest = contract_digest("model-card", card)
+        signed = sign_contract("model-card", card, seed, publisher="local", signed_at="2026-12-21T10:00:00Z")
+        self.assertEqual(validate_contract(signed), [])
+        result = verify_contract(signed)
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["validSignatures"], 1)
+        self.assertEqual(result["digest"], digest)
+        self.assertEqual(contract_digest("model-card", signed), digest)
+
+        tampered = copy.deepcopy(signed)
+        tampered["summary"] = "changed summary"
+        errors = validate_contract(tampered)
+        self.assertTrue(any("does not match contract digest" in error for error in errors), errors)
+
+        bad_sig = copy.deepcopy(signed)
+        bad_sig["provenance"]["signatures"][0]["sig"] = "A" * 86
+        errors = validate_contract(bad_sig)
+        self.assertTrue(any("signature does not verify" in error for error in errors), errors)
+
+        signed_trace = sign_contract("trace", trace, seed, publisher="local")
+        self.assertEqual(validate_contract(signed_trace), [])
+        self.assertTrue(verify_contract(signed_trace)["ok"])
+        self.assertNotEqual(contract_digest("trace", trace), contract_digest("model-card", card))
+        with self.assertRaises(ValueError):
+            sign_contract("model-card", trace, seed)
+        with self.assertRaises(ValueError):
+            sign_contract("unknown", card, seed)
+
+    def test_contract_cli_round_trip(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            key_path = root / "key.json"
+            key_path.write_text(keygen()["seedHex"] + "\n", encoding="utf-8")
+            unsigned = root / "card.json"
+            unsigned.write_text(json.dumps(load_example("model-card.json")), encoding="utf-8")
+            out = io.StringIO()
+            with redirect_stdout(out):
+                code = cli_main(["contract", "validate", str(unsigned), "--json"])
+            self.assertEqual(code, 0)
+            self.assertEqual(json.loads(out.getvalue())["kind"], "model-card")
+
+            out = io.StringIO()
+            with redirect_stdout(out):
+                code = cli_main(["contract", "digest", str(unsigned)])
+            self.assertEqual(code, 0)
+            self.assertEqual(out.getvalue().strip(), contract_digest("model-card", load_example("model-card.json")))
+
+            signed_path = root / "signed.json"
+            with redirect_stdout(io.StringIO()):
+                code = cli_main([
+                    "contract", "sign", str(unsigned), "--key", str(key_path),
+                    "--out", str(signed_path), "--publisher", "local",
+                ])
+            self.assertEqual(code, 0)
+            saved = json.loads(signed_path.read_text(encoding="utf-8"))
+            self.assertEqual(validate_contract(saved), [])
+
+            out = io.StringIO()
+            with redirect_stdout(out):
+                code = cli_main(["contract", "verify", str(signed_path)])
+            self.assertEqual(code, 0)
+            self.assertTrue(json.loads(out.getvalue())["ok"])
+
+            broken = root / "broken.json"
+            saved["role"] = "nope"
+            broken.write_text(json.dumps(saved), encoding="utf-8")
+            out = io.StringIO()
+            with redirect_stdout(out):
+                code = cli_main(["contract", "validate", str(broken), "--json"])
+            self.assertEqual(code, 1)
+            diagnostics = json.loads(out.getvalue())
+            assert_diagnostics_shape(self, diagnostics)
+            self.assertTrue(any("role" in item["message"] for item in diagnostics))
+
+    def test_model_capability_kinds(self) -> None:
+        manifest = copy.deepcopy(load_example("minimal.keel.json"))
+        manifest["capabilities"] = {
+            "models.local": {"kind": "model.infer", "scope": "models/*"},
+            "traces.read": {"kind": "dataset.read", "scope": "traces/*"},
+            "foundry.train": {"kind": "model.train", "scope": "foundry/*"},
+            "foundry.publish": {"kind": "model.publish", "scope": "models/*"},
+            "gpu.rented": {"kind": "gpu.rent", "scope": "rentals/*", "max": 5},
+        }
+        manifest["tools"][0]["purity"] = "read"
+        manifest["tools"][0]["effects"] = ["model.infer", "dataset.read"]
+        manifest["tools"][0]["requires"] = ["models.local", "traces.read"]
+        self.assertEqual(validate_manifest(manifest), [])
+
+        manifest["tools"][0]["effects"] = ["model.infer", "model.train"]
+        errors = validate_manifest(manifest)
+        self.assertTrue(any("read" in error for error in errors), errors)
+
+        manifest["tools"][0]["purity"] = "effectful"
+        manifest["tools"][0]["requires"] = ["foundry.train", "foundry.publish", "gpu.rented"]
+        self.assertEqual(validate_manifest(manifest), [])
+
+        schema = json.loads((ROOT / "schemas" / "keel" / "v1" / "keel.schema.json").read_text(encoding="utf-8"))
+        effect_enum = schema["$defs"]["effect"]["anyOf"][0]["enum"]
+        for kind in ("model.infer", "model.train", "model.publish", "dataset.read", "dataset.write", "gpu.rent"):
+            self.assertIn(kind, effect_enum)
 
 
 if __name__ == "__main__":

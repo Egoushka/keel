@@ -1,0 +1,49 @@
+{
+  "keel": "trace/v1",
+  "id": "trace:01J9Z8XK4M2P6Q8R",
+  "at": "2026-12-21T10:00:00Z",
+  "actor": {
+    "role": "scout",
+    "model": "scout-no-tool",
+    "runtime": "wheelhouse-daemon",
+    "version": "0.1.0"
+  },
+  "task": {
+    "id": "task:01J9Z8XK4M2P6Q8R",
+    "promptDigest": "sha256:3c5e7a9b1d2f40618293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f9",
+    "featuresDigest": "sha256:4d6f8b0c2e3a517293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a",
+    "tokenCount": 24,
+    "session": "sess:01J9Z8XK",
+    "kind": "chat"
+  },
+  "decision": {
+    "action": "route.next",
+    "label": "no_tool",
+    "score": 0.97,
+    "abstained": false,
+    "source": "reflex",
+    "latencyMs": 0.02,
+    "reason": "above the 0.99-precision threshold",
+    "model": "scout-no-tool"
+  },
+  "outcome": {
+    "verified": true,
+    "verifier": "sentinel.verify",
+    "proofDigest": "sha256:5e7a9c1d3f4b628394a5b6c7d8e9f0a1b2c3d4e5f60718293a4b5c6d7e8f90a1",
+    "accepted": true,
+    "costUsd": 0,
+    "latencyMs": 12
+  },
+  "feedback": {
+    "accepted": true,
+    "quality": 1,
+    "labels": ["shadow"]
+  },
+  "privacy": {
+    "label": "local",
+    "egress": "none",
+    "retainDays": 30,
+    "redaction": "digests-only"
+  },
+  "x-example": true
+}
