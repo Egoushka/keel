@@ -151,7 +151,12 @@ an `inputs` list of relative path globs (possibly empty), and `purity`.
 
 Optional action fields: `summary`, `description`, `cwd` (relative, no `..`),
 `outputs`, `cache`, `proof`, `requires`, `toolchain`, `environment`,
-`dependsOn`, `timeoutSeconds`.
+`dependsOn`, `timeoutSeconds`, `limits`.
+
+- `limits` declares per-job positive integer ceilings: `cpuSeconds`,
+  `memoryBytes`, `fileSizeBytes`, `openFiles`, and `processes`. At least one
+  field is required. Limits constrain execution; they do not change the action
+  key or a successful output.
 
 - `command` is an argv list. Running through a shell MUST be explicit:
   `["sh", "-c", "..."]`.

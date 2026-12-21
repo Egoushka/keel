@@ -202,6 +202,30 @@ class ValidatorTests(unittest.TestCase):
         )
         self.assertEqual(conformance(scanner)["highest"], "governed")
 
+    def test_action_resource_limits_validate(self) -> None:
+        manifest = copy.deepcopy(load_example("scanner.keel.json"))
+        manifest["actions"][0]["limits"] = {
+            "cpuSeconds": 2,
+            "memoryBytes": 67108864,
+            "fileSizeBytes": 1048576,
+            "openFiles": 64,
+            "processes": 16,
+        }
+        self.assertEqual(validate_manifest(manifest), [])
+        for limits in (
+            {},
+            {"cpuSeconds": 0},
+            {"memoryBytes": True},
+            {"fileSizeBytes": -1},
+            {"openFiles": "16"},
+            {"processes": 1.5},
+            {"bogus": 1},
+        ):
+            bad = copy.deepcopy(manifest)
+            bad["actions"][0]["limits"] = limits
+            with self.subTest(limits=limits):
+                self.assertTrue(validate_manifest(bad))
+
     def test_http_policy_and_binding_validation(self) -> None:
         manifest = copy.deepcopy(load_example("scanner.keel.json"))
         manifest["policy"] = {
