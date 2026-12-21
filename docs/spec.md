@@ -74,12 +74,22 @@ Optional fields:
 
 `purity` is one of `pure`, `read`, `effectful` and defaults to `effectful`.
 `pure` tools MUST have an empty `effects` list. `read` tools MAY have only
-`fs.read`, `fs.list`, `env.read`, `time.read`, `random.read`, `net.connect`
-and `net.listen`. `effectful` tools MAY declare any effect.
+`fs.read`, `fs.list`, `env.read`, `time.read`, `random.read`, `net.connect`,
+`net.listen`, `model.infer` and `dataset.read`. `effectful` tools MAY declare
+any effect.
 
 Core effects: `fs.read`, `fs.write`, `fs.list`, `net.connect`, `net.listen`,
 `secret.use`, `process.exec`, `env.read`, `time.read`, `random.read`,
-`spend.charge`. Extensions MUST be prefixed `x-`.
+`spend.charge`, `model.infer`, `model.train`, `model.publish`, `dataset.read`,
+`dataset.write`, `gpu.rent`. Extensions MUST be prefixed `x-`.
+
+Model effects are the boundary for Reflex Farm and Foundry: `model.infer`
+runs a local model or reflex, `model.train` writes model weights or adapters,
+`model.publish` promotes a candidate artifact, `dataset.read` and
+`dataset.write` touch trace or evaluation datasets, and `gpu.rent` is a paid
+compute lease. Hosts MUST keep credentials and budget caps outside manifests;
+a `gpu.rent` capability may carry a `max` spend bound and is denied when a
+hard rental cap is not recorded.
 
 `idempotent` defaults to `false`. An idempotent tool MAY be retried with the
 same input and returns the same result. It does not promise that effects are
@@ -220,6 +230,23 @@ Manifests MUST NOT contain secrets. Credentials are referenced by capability
 kind and resolved by the host, never embedded in `scope`.
 
 Signatures prove who published a manifest, not that its commands are safe.
+
+### Model cards and traces
+
+Two companion contracts share the same `provenance` envelope and Ed25519
+domain separation:
+
+- `model-card/v1` (`schemas/keel/v1/model-card.schema.json`) holds `role`,
+  `status`, `artifact`, `interface` (including labels and feature kind),
+  optional `training`, required `evaluation` (golden and out-of-distribution
+  metrics), `privacy`, and `lineage`.
+- `trace/v1` (`schemas/keel/v1/trace.schema.json`) holds `actor`, `task`
+  digests, `decision` (label, score, abstention, source), `outcome` (verified,
+  verifier, proof digest, cost), optional `feedback`, and `privacy`.
+
+`keel contract validate|digest|sign|verify` operates on either contract; the
+kind is inferred from the `keel` field. Model cards and traces are the signed
+inputs to Foundry training and Sentinel promotion.
 
 ## 7. Agent section
 

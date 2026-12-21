@@ -21,6 +21,12 @@ CORE_EFFECTS = {
     "time.read",
     "random.read",
     "spend.charge",
+    "model.infer",
+    "model.train",
+    "model.publish",
+    "dataset.read",
+    "dataset.write",
+    "gpu.rent",
 }
 BUDGET_KINDS = {"spend.usd", "time.seconds", "spend.charge"}
 READ_EFFECTS = {
@@ -31,6 +37,8 @@ READ_EFFECTS = {
     "random.read",
     "net.connect",
     "net.listen",
+    "model.infer",
+    "dataset.read",
 }
 PRIMITIVES = {"string", "integer", "number", "boolean", "array", "object", "json", "none"}
 NAME_RE = re.compile(r"^[a-z][a-z0-9._-]*$")
