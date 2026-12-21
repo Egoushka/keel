@@ -28,6 +28,16 @@ PYTHONPATH=src python3 -m keel action-key examples/scanner.keel.json --action te
 bash scripts/check.sh
 ```
 
+### Install a release
+
+Each [release](https://github.com/Egoushka/keel/releases) attaches the wheel, the sdist and `SHA256SUMS`. Install the latest wheel into your Python 3.11+ environment:
+
+```sh
+wheel=$(curl -fsSL https://api.github.com/repos/Egoushka/keel/releases/latest \
+  | sed -n 's/.*"browser_download_url": *"\([^"]*\.whl\)".*/\1/p' | head -n 1)
+python3 -m pip install "$wheel"
+```
+
 ## What it does
 
 **keel/v1** is a small, transport-neutral manifest for everything a repository, tool, or service exposes to the rest of a computing estate: types, tools, actions, artifacts, capabilities, proof obligations, bindings, and agent guidance.
@@ -113,4 +123,4 @@ Draft v1. Additive changes only within `v1`; breaking changes get a new major. T
 
 ## Help and feedback
 
-Questions, bug reports and ideas go to [issues](https://github.com/Egoushka/keel/issues). Paste the command you ran, the manifest if it is public, and the full output; the CLI's `--json` flag gives machine-readable diagnostics.
+Questions, bug reports and ideas go to [issues](https://github.com/Egoushka/keel/issues). Paste the command you ran, the manifest if it is public, and the full output; the CLI's `--json` flag gives machine-readable diagnostics. There is no separate `doctor` command; run `scripts/check.sh` from a checkout or validate a manifest with `--json` as a diagnostic.

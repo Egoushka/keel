@@ -1,53 +1,68 @@
 #!/usr/bin/env bash
-# Clean-install check: acts as a stranger on a bare machine (fresh HOME, an empty working directory, a bare PATH, nothing
-# from this checkout). keel is a library with no release, so a stranger gets the default branch archive. It checks the
-# README and licence, validates the repository manifest, computes an action key, generates Python and
-# TypeScript types, and runs the reference tests. Exit 0 only when every step worked.
+# Clean-install check: installs the latest published release as a stranger would (fresh HOME, empty working directory,
+# bare PATH, nothing from this checkout), validates manifests from the release tag and generates types. No published
+# release is a failure, not a skip. No token and no GitHub API call: a stranger has neither.
 set -euo pipefail
 
 repo=Egoushka/keel
+binary=keel
 
 fail() { echo "OUTSIDER-FAIL: $*" >&2; exit 1; }
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-
 export HOME="$work/home"
-mkdir -p "$HOME" "$work/cwd"
+mkdir -p "$HOME" "$work/cwd" "$work/dl"
 cd "$work/cwd"
 export PATH=/usr/local/bin:/usr/bin:/bin
-unset XDG_CONFIG_HOME XDG_DATA_HOME XDG_CACHE_HOME
+unset XDG_CONFIG_HOME XDG_DATA_HOME XDG_CACHE_HOME XDG_STATE_HOME PIP_INDEX_URL
 
 command -v curl >/dev/null || fail "curl is required on the machine"
-command -v tar >/dev/null || fail "tar is required on the machine"
 command -v python3 >/dev/null || fail "python3 is required on the machine"
 python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)' \
   || fail "Python 3.11 or newer is required"
 
-echo "== fetch the default branch of $repo"
-mkdir -p "$HOME/src"
-curl -fsSL "https://github.com/$repo/archive/HEAD.tar.gz" -o "$HOME/archive.tar.gz" \
-  || fail "cannot download the default branch archive"
-tar -xzf "$HOME/archive.tar.gz" -C "$HOME/src" --strip-components=1
-cd "$HOME/src"
+echo "== latest release of $repo"
+final=$(curl -sSL -o /dev/null -w '%{http_code} %{url_effective}' "https://github.com/$repo/releases/latest") \
+  || fail "could not reach github.com"
+code=${final%% *}
+url=${final#* }
+case "$url" in
+  */releases/tag/*) tag=${url##*/releases/tag/} ;;
+  *) fail "$repo has no published release yet; there is nothing to install (HTTP $code, $url)" ;;
+esac
+[ -n "$tag" ] || fail "the latest release has no tag"
+echo "latest: $tag"
 
-echo "== README and licence"
-[ -s README.md ] || fail "README.md is missing or empty"
-[ -f LICENSE ] || fail "LICENSE is missing"
-[ -f keel.json ] || fail "keel.json is missing"
+echo "== install the release wheel"
+assets=$(curl -fsSL "https://github.com/$repo/releases/expanded_assets/$tag") \
+  || fail "could not list the assets of release $tag"
+wheel_path=$(printf '%s\n' "$assets" | grep -o "/$repo/releases/download/$tag/[^\"]*\.whl" | head -n 1 || true)
+[ -n "$wheel_path" ] || fail "release $tag has no wheel asset"
+wheel_url="https://github.com$wheel_path"
+wheel_name=${wheel_path##*/}
+curl -fsSL "$wheel_url" -o "$work/dl/$wheel_name" || fail "could not download $wheel_name"
+curl -fsSL "https://github.com/$repo/releases/download/$tag/SHA256SUMS" -o "$work/dl/SHA256SUMS" \
+  || fail "release $tag has no SHA256SUMS"
+(cd "$work/dl" && grep -F "$wheel_name" SHA256SUMS | sha256sum -c -) \
+  || fail "checksum of $wheel_name does not match SHA256SUMS"
+python3 -m venv "$work/venv" || fail "could not create a virtualenv"
+"$work/venv/bin/python" -m pip install --quiet "$work/dl/$wheel_name" \
+  || fail "pip could not install $wheel_name"
+export PATH="$work/venv/bin:$PATH"
+command -v "$binary" >/dev/null || fail "$binary is not on PATH after install"
 
-echo "== validate the repository manifest"
-PYTHONPATH=src python3 -m keel validate keel.json
+echo "== validate manifests from the release tag"
+curl -fsSL "https://raw.githubusercontent.com/$repo/$tag/keel.json" -o "$work/keel.json" \
+  || fail "could not download keel.json from $tag"
+"$binary" validate "$work/keel.json" --json >/dev/null || fail "keel validate failed for keel.json"
+curl -fsSL "https://raw.githubusercontent.com/$repo/$tag/examples/minimal.keel.json" -o "$work/minimal.keel.json" \
+  || fail "could not download examples/minimal.keel.json from $tag"
+"$binary" validate "$work/minimal.keel.json" --json >/dev/null || fail "keel validate failed for the minimal manifest"
 
-echo "== action key"
-PYTHONPATH=src python3 -m keel action-key keel.json --action validate >/dev/null
+echo "== generate Python types"
+"$binary" gen "$work/minimal.keel.json" --out "$work/generated" --langs python >/dev/null \
+  || fail "keel gen failed"
+[ -f "$work/generated/keel_types.py" ] || fail "generated Python types are missing"
 
-echo "== generate Python and TypeScript types"
-PYTHONPATH=src python3 -m keel gen keel.json --out "$HOME/generated" --langs python,typescript >/dev/null
-[ -f "$HOME/generated/keel_types.py" ] || fail "generated Python types are missing"
-[ -f "$HOME/generated/types.ts" ] || fail "generated TypeScript types are missing"
-
-echo "== reference tests"
-PYTHONPATH=src python3 -m unittest discover -s tests >/dev/null
-
-echo "OUTSIDER-OK: $repo validates, generates and passes its reference tests from the default branch"
+echo "OUTSIDER-OK: $repo $tag installs, validates and generates"
