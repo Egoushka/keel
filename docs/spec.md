@@ -231,9 +231,9 @@ kind and resolved by the host, never embedded in `scope`.
 
 Signatures prove who published a manifest, not that its commands are safe.
 
-### Model cards and traces
+### Model cards, traces and blocks
 
-Two companion contracts share the same `provenance` envelope and Ed25519
+Three companion contracts share the same `provenance` envelope and Ed25519
 domain separation:
 
 - `model-card/v1` (`schemas/keel/v1/model-card.schema.json`) holds `role`,
@@ -243,10 +243,21 @@ domain separation:
 - `trace/v1` (`schemas/keel/v1/trace.schema.json`) holds `actor`, `task`
   digests, `decision` (label, score, abstention, source), `outcome` (verified,
   verifier, proof digest, cost), optional `feedback`, and `privacy`.
+- `block/v1` (`schemas/keel/v1/block.schema.json`) is a content-addressed
+  reusable block: `summary` and `intent`, `types` and a WIT-shaped
+  `interface` (`input` and `output` as primitive, named or inline schema
+  types), `purity` and declared `effects` (a pure block declares none, a read
+  block only read effects), runnable `examples` (`input` to expected
+  `output`), optional `properties` (id, statement, optional host `check`),
+  `consumers`, `implementations` (language, entrypoint, optional digest and
+  URI), `privacy` and `provenance`.
 
-`keel contract validate|digest|sign|verify` operates on either contract; the
-kind is inferred from the `keel` field. Model cards and traces are the signed
-inputs to Foundry training and Sentinel promotion.
+`keel contract validate|digest|sign|verify` operates on any of the three
+contracts; the kind is inferred from the `keel` field. Model cards and traces
+are the signed inputs to Foundry training and Sentinel promotion. A block's
+`provenance.digest` is the content hash of its contract; its behaviour
+fingerprint (outputs on shared probe inputs) belongs to the admission record,
+not to the authored contract.
 
 ## 7. Agent section
 
