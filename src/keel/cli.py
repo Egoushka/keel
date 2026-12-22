@@ -512,7 +512,7 @@ def command_contract_sign(args: argparse.Namespace) -> int:
     kind = _contract_kind_arg(args.kind, document)
     if kind not in CONTRACT_KINDS:
         return _print_contract_errors(
-            ["keel: must be 'model-card/v1' or 'trace/v1'"], label, args.json
+            ["keel: must be 'model-card/v1', 'trace/v1', or 'block/v1'"], label, args.json
         )
     body = contract_body(document)
     errors = validate_contract(body, kind)
@@ -626,10 +626,10 @@ def build_parser() -> argparse.ArgumentParser:
     verify.add_argument("manifest")
     verify.set_defaults(func=command_verify)
 
-    contract = sub.add_parser("contract", help="validate, sign, and verify model cards and traces")
+    contract = sub.add_parser("contract", help="validate, sign, and verify model cards, traces, and blocks")
     csub = contract.add_subparsers(dest="contract_command", required=True)
 
-    c_validate = csub.add_parser("validate", help="validate a model-card/v1 or trace/v1 document")
+    c_validate = csub.add_parser("validate", help="validate a model-card/v1, trace/v1, or block/v1 document")
     c_validate.add_argument("path")
     c_validate.add_argument("--kind", choices=list(CONTRACT_KINDS), default=None)
     c_validate.add_argument("--json", action="store_true")
@@ -641,7 +641,7 @@ def build_parser() -> argparse.ArgumentParser:
     c_digest.add_argument("--json", action="store_true")
     c_digest.set_defaults(func=command_contract_digest)
 
-    c_sign = csub.add_parser("sign", help="sign a model-card/v1 or trace/v1 document")
+    c_sign = csub.add_parser("sign", help="sign a model-card/v1, trace/v1, or block/v1 document")
     c_sign.add_argument("path")
     c_sign.add_argument("--key", required=True)
     c_sign.add_argument("--out")

@@ -1,4 +1,4 @@
-"""Model-card and trace contracts for keel/v1 (Foundry and Reflex Farm).
+"""Model-card, trace and block contracts for keel/v1 (Foundry, Reflex Farm, Library).
 
 Contracts follow the same provenance envelope as manifests: a ``provenance``
 object holds the digest of the body (canonical JSON without provenance) and
@@ -21,10 +21,12 @@ from .signing import b64url_decode, b64url_encode, public_from_seed
 
 MODEL_CARD = "model-card"
 TRACE = "trace"
-CONTRACT_KINDS = (MODEL_CARD, TRACE)
+BLOCK = "block"
+CONTRACT_KINDS = (MODEL_CARD, TRACE, BLOCK)
 CONTRACT_VERSIONS = {
     MODEL_CARD: "model-card/v1",
     TRACE: "trace/v1",
+    BLOCK: "block/v1",
 }
 
 ROLES = {
@@ -505,12 +507,211 @@ def _validate_trace(document: Any) -> list[str]:
     return v.errors
 
 
+def _validate_block(document: Any) -> list[str]:
+    from .validate import CORE_EFFECTS, PRIMITIVES, READ_EFFECTS, TYPE_NAME_RE
+
+    v = _ContractValidator(document)
+    if not isinstance(document, dict):
+        v.err("", "block must be a JSON object")
+        return v.errors
+    allowed = {
+        "keel",
+        "id",
+        "name",
+        "version",
+        "summary",
+        "intent",
+        "types",
+        "interface",
+        "purity",
+        "effects",
+        "examples",
+        "properties",
+        "consumers",
+        "implementations",
+        "privacy",
+        "provenance",
+    }
+    v.check_keys(document, allowed, "")
+    for key in (
+        "keel",
+        "id",
+        "name",
+        "version",
+        "summary",
+        "intent",
+        "interface",
+        "purity",
+        "effects",
+        "examples",
+    ):
+        if key not in document:
+            v.err("", f"missing required field {key!r}")
+    if document.get("keel") != CONTRACT_VERSIONS[BLOCK]:
+        v.err("keel", f"must be {CONTRACT_VERSIONS[BLOCK]!r}")
+    v.string(document, "id", "", pattern=URI_RE)
+    v.string(document, "name", "", pattern=NAME_RE)
+    v.string(document, "version", "", pattern=VERSION_RE)
+    v.string(document, "summary", "", max_len=240)
+    v.string(document, "intent", "")
+
+    declared_types: set[str] = set()
+    types = v.object(document, "types", "", required=False)
+    if types is not None:
+        for type_name, definition in types.items():
+            tp = f"types.{type_name}"
+            if not TYPE_NAME_RE.match(type_name) or type_name in PRIMITIVES:
+                v.err(tp, "type names must start with an uppercase letter and not be a primitive")
+                continue
+            declared_types.add(type_name)
+            if not isinstance(definition, dict):
+                v.err(tp, "must be an object")
+                continue
+            v.check_keys(definition, {"schema", "description", "examples"}, tp)
+            schema = definition.get("schema")
+            if not isinstance(schema, dict) or not schema:
+                v.err(f"{tp}.schema", "must be a non-empty JSON Schema object")
+            if "description" in definition and not isinstance(definition["description"], str):
+                v.err(f"{tp}.description", "must be a string")
+            if "examples" in definition and not isinstance(definition["examples"], list):
+                v.err(f"{tp}.examples", "must be an array")
+
+    def check_type_ref(ref: Any, path: str) -> None:
+        if isinstance(ref, str):
+            if ref not in PRIMITIVES and ref not in declared_types:
+                v.err(path, f"unknown type {ref!r}")
+        elif isinstance(ref, dict):
+            if not ref:
+                v.err(path, "inline schema must be a non-empty object")
+        else:
+            v.err(path, "must be a type name, primitive, or inline schema object")
+
+    interface = v.object(document, "interface", "")
+    if interface is not None:
+        v.check_keys(interface, {"input", "output"}, "interface")
+        for key in ("input", "output"):
+            if key not in interface:
+                v.err(f"interface.{key}", "missing required field")
+            else:
+                check_type_ref(interface[key], f"interface.{key}")
+
+    purity = document.get("purity")
+    if "purity" in document and purity not in {"pure", "read", "effectful"}:
+        v.err("purity", "must be pure, read, or effectful")
+
+    effects = document.get("effects")
+    valid_effects: list[str] = []
+    if "effects" in document:
+        if not isinstance(effects, list):
+            v.err("effects", "must be an array of known effects or x- extensions")
+        else:
+            for index, effect in enumerate(effects):
+                if isinstance(effect, str) and (
+                    effect in CORE_EFFECTS or (effect.startswith("x-") and len(effect) > 2)
+                ):
+                    valid_effects.append(effect)
+                else:
+                    v.err(
+                        f"effects[{index}]",
+                        "must be a known effect or x- extension",
+                    )
+            strings = [effect for effect in effects if isinstance(effect, str)]
+            if len(set(strings)) != len(strings):
+                v.err("effects", "must not contain duplicates")
+            if purity == "pure" and effects:
+                v.err("effects", "pure blocks must declare no effects")
+            if purity == "read" and any(effect not in READ_EFFECTS for effect in valid_effects):
+                v.err("effects", "read blocks may only declare read effects")
+
+    examples = v.array(document, "examples", "")
+    if examples is not None:
+        if not examples:
+            v.err("examples", "must not be empty")
+        names: set[str] = set()
+        for index, example in enumerate(examples):
+            ep = f"examples[{index}]"
+            if not isinstance(example, dict):
+                v.err(ep, "must be an object")
+                continue
+            v.check_keys(example, {"name", "input", "output"}, ep)
+            for key in ("input", "output"):
+                if key not in example:
+                    v.err(f"{ep}.{key}", "missing required field")
+            if "name" in example:
+                name = example["name"]
+                if not isinstance(name, str) or not name:
+                    v.err(f"{ep}.name", "must be a non-empty string")
+                elif name in names:
+                    v.err(f"{ep}.name", "duplicate example name")
+                else:
+                    names.add(name)
+
+    properties = v.array(document, "properties", "", required=False)
+    if properties is not None:
+        property_ids: set[str] = set()
+        for index, prop in enumerate(properties):
+            pp = f"properties[{index}]"
+            if not isinstance(prop, dict):
+                v.err(pp, "must be an object")
+                continue
+            v.check_keys(prop, {"id", "statement", "check"}, pp)
+            v.string(prop, "id", pp, pattern=NAME_RE)
+            prop_id = prop.get("id")
+            if isinstance(prop_id, str):
+                if prop_id in property_ids:
+                    v.err(f"{pp}.id", "duplicate property id")
+                property_ids.add(prop_id)
+            v.string(prop, "statement", pp)
+            v.string(prop, "check", pp, required=False)
+
+    consumers = v.array(document, "consumers", "", required=False)
+    if consumers is not None:
+        seen_consumers: set[str] = set()
+        for index, consumer in enumerate(consumers):
+            cp = f"consumers[{index}]"
+            if not isinstance(consumer, str) or not consumer:
+                v.err(cp, "must be a non-empty string")
+            elif consumer in seen_consumers:
+                v.err(cp, "duplicate consumer")
+            else:
+                seen_consumers.add(consumer)
+
+    implementations = v.array(document, "implementations", "", required=False)
+    if implementations is not None:
+        seen_impls: set[tuple[str, str]] = set()
+        for index, impl in enumerate(implementations):
+            ip = f"implementations[{index}]"
+            if not isinstance(impl, dict):
+                v.err(ip, "must be an object")
+                continue
+            v.check_keys(impl, {"language", "entrypoint", "digest", "uri"}, ip)
+            v.string(impl, "language", ip)
+            v.string(impl, "entrypoint", ip)
+            v.string(impl, "digest", ip, pattern=SHA256_RE, required=False)
+            v.string(impl, "uri", ip, required=False)
+            language = impl.get("language")
+            entrypoint = impl.get("entrypoint")
+            if isinstance(language, str) and language and isinstance(entrypoint, str) and entrypoint:
+                key = (language, entrypoint)
+                if key in seen_impls:
+                    v.err(ip, "duplicate language and entrypoint")
+                seen_impls.add(key)
+
+    v.privacy(document, "", required=False)
+    v.provenance("")
+    return v.errors
+
+
 def validate_model_card(document: Any) -> list[str]:
     return _validate_model_card(document)
 
 
 def validate_trace(document: Any) -> list[str]:
     return _validate_trace(document)
+
+
+def validate_block(document: Any) -> list[str]:
+    return _validate_block(document)
 
 
 def validate_contract(document: Any, kind: str | None = None) -> list[str]:
@@ -521,8 +722,13 @@ def validate_contract(document: Any, kind: str | None = None) -> list[str]:
         errors = _validate_model_card(document)
     elif kind == TRACE:
         errors = _validate_trace(document)
+    elif kind == BLOCK:
+        errors = _validate_block(document)
     else:
-        return [f"keel: must be {CONTRACT_VERSIONS[MODEL_CARD]!r} or {CONTRACT_VERSIONS[TRACE]!r}"]
+        return [
+            "keel: must be "
+            + ", ".join(repr(CONTRACT_VERSIONS[kind]) for kind in CONTRACT_KINDS)
+        ]
     if isinstance(document, dict) and kind is not None:
         declared = contract_kind(document)
         if declared is not None and declared != kind:

@@ -1655,12 +1655,15 @@ class ContractTests(unittest.TestCase):
     def test_examples_validate_and_kind_is_inferred(self) -> None:
         card = load_example("model-card.json")
         trace = load_example("trace.json")
+        block = load_example("block.json")
         self.assertEqual(validate_contract(card), [])
         self.assertEqual(validate_contract(trace), [])
+        self.assertEqual(validate_contract(block), [])
         self.assertEqual(contract_kind(card), "model-card")
         self.assertEqual(contract_kind(trace), "trace")
+        self.assertEqual(contract_kind(block), "block")
         self.assertEqual(validate_contract({"keel": "v1"}), [
-            "keel: must be 'model-card/v1' or 'trace/v1'"
+            "keel: must be 'model-card/v1', 'trace/v1', 'block/v1'"
         ])
         self.assertEqual(
             validate_contract(trace, "model-card")[0],
@@ -1707,6 +1710,61 @@ class ContractTests(unittest.TestCase):
             mutate(document)
             errors = validate_contract(document)
             self.assertTrue(any(needle in error for error in errors), (needle, errors))
+
+    def test_block_rejects_bad_fields(self) -> None:
+        base = load_example("block.json")
+        cases = [
+            (lambda d: d.update({"purity": "magic"}), "purity"),
+            (lambda d: d["effects"].append("fs.read"), "pure blocks must declare no effects"),
+            (lambda d: d.update({"purity": "read", "effects": ["fs.write"]}), "read blocks may only declare read effects"),
+            (lambda d: d.update({"purity": "read", "effects": ["fs.read", "fs.read"]}), "duplicates"),
+            (lambda d: d.update({"examples": []}), "examples"),
+            (lambda d: d["examples"][0].pop("output"), "output"),
+            (lambda d: d["interface"].update({"input": "Missing"}), "unknown type"),
+            (lambda d: d["interface"].pop("output"), "missing required field"),
+            (lambda d: d.update({"extra": 1}), "unknown field"),
+            (lambda d: d["properties"].append(dict(d["properties"][0])), "duplicate property id"),
+            (lambda d: d.update({"consumers": ["a", "a"]}), "duplicate consumer"),
+            (lambda d: d["implementations"].append(dict(d["implementations"][0])), "duplicate language and entrypoint"),
+            (lambda d: d.update({"types": {"token": {"schema": {"type": "string"}}}}), "type names"),
+            (lambda d: d.update({"types": {"Token": {"schema": {}}}}), "non-empty JSON Schema"),
+            (lambda d: d.update({"summary": "x" * 241}), "at most 240 characters"),
+        ]
+        for mutate, needle in cases:
+            document = copy.deepcopy(base)
+            mutate(document)
+            errors = validate_contract(document)
+            self.assertTrue(any(needle in error for error in errors), (needle, errors))
+        good = copy.deepcopy(base)
+        good["types"] = {"Token": {"schema": {"type": "object"}, "description": "a token"}}
+        good["interface"] = {"input": "Token", "output": "Token"}
+        good["purity"] = "read"
+        good["effects"] = ["fs.read"]
+        self.assertEqual(validate_contract(good), [])
+        good["x-note"] = "allowed"
+        self.assertEqual(validate_contract(good), [])
+
+    def test_block_sign_and_domain_separation(self) -> None:
+        seed = seed_from_text(keygen()["seedHex"])
+        block = load_example("block.json")
+        card = load_example("model-card.json")
+        digest = contract_digest("block", block)
+        self.assertTrue(digest.startswith("sha256:"))
+        self.assertNotEqual(digest, contract_digest("model-card", card))
+        signed = sign_contract("block", block, seed, publisher="local", signed_at="2026-12-22T12:00:00Z")
+        self.assertEqual(validate_contract(signed), [])
+        self.assertTrue(verify_contract(signed)["ok"])
+        self.assertEqual(verify_contract(signed)["kind"], "block")
+        self.assertEqual(contract_digest("block", signed), digest)
+        tampered = copy.deepcopy(signed)
+        tampered["intent"] = "something else"
+        errors = validate_contract(tampered)
+        self.assertTrue(any("does not match contract digest" in error for error in errors), errors)
+        cross = validate_contract(signed, "model-card")
+        self.assertTrue(any("not model-card" in error for error in cross), cross)
+        self.assertFalse(verify_contract(signed, "model-card")["ok"])
+        with self.assertRaises(ValueError):
+            sign_contract("block", load_example("trace.json"), seed)
 
     def test_sign_tamper_and_cross_kind_rejection(self) -> None:
         seed = seed_from_text(keygen()["seedHex"])

@@ -1,0 +1,26 @@
+{
+  "keel": "block/v1",
+  "id": "block:workspace/word-count",
+  "name": "word-count",
+  "version": "0.1.0",
+  "summary": "Count whitespace-separated words in a string.",
+  "intent": "Return the number of whitespace-separated tokens in the input string. An empty or whitespace-only string returns zero.",
+  "interface": {
+    "input": "string",
+    "output": "integer"
+  },
+  "purity": "pure",
+  "effects": [],
+  "examples": [
+    { "name": "empty", "input": "", "output": 0 },
+    { "name": "whitespace", "input": " \t\n", "output": 0 },
+    { "name": "words", "input": "a  b\nc", "output": 3 }
+  ],
+  "properties": [
+    { "id": "empty-is-zero", "statement": "Every string that contains only whitespace has output 0." },
+    { "id": "nonnegative", "statement": "The output is never negative." }
+  ],
+  "implementations": [
+    { "language": "python", "entrypoint": "block_word_count.word_count" }
+  ]
+}
