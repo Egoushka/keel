@@ -552,7 +552,7 @@ def _validate_block(document: Any) -> list[str]:
     v.string(document, "id", "", pattern=URI_RE)
     v.string(document, "name", "", pattern=NAME_RE)
     v.string(document, "version", "", pattern=VERSION_RE)
-    v.string(document, "summary", "", max_len=240)
+    v.string(document, "summary", "", max_len=240)  # derive: model-card/v1 summary cap (240 chars), aligned with Foundry CARD_SUMMARY_MAX
     v.string(document, "intent", "")
 
     declared_types: set[str] = set()
