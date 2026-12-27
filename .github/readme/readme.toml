@@ -1,6 +1,7 @@
-# README system (Egoushka/ci readme-kit): the banner, the promise line and the demo are drawn from this file.
+# README system (Egoushka/ci readme-kit): the welcome picture's text, the promise line and the demo come from this file.
 name = "keel"
-promise = "One keel.json describes what a repository, tool or service exposes to other software and agents: types, tools, actions, capabilities, proofs and bindings."
+promise = "One keel.json describes what a repository, tool or service offers to other software and to AI agents: its types, tools, actions, rights and proofs."
+welcome = "A ship named after its keel: one file under your whole project. Each action in keel.json says what it takes, what it may touch, what it costs and what proves it. Out come typed clients for Python and TypeScript, agent tools, test data and docs."
 kind = "library"
 tags = ["Python 3.11+", "manifest", "JSON Schema", "code generation"]
 

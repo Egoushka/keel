@@ -1,24 +1,59 @@
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset=".github/readme/banner-dark.svg">
-  <img alt="keel: One keel.json describes what a repository, tool or service exposes to other software and agents: types, tools, actions, capabilities, proofs and bindings." src=".github/readme/banner-light.svg" width="100%">
+  <source media="(max-width: 600px)" srcset=".github/readme/welcome-phone.svg">
+  <img alt="A ship named after its keel: one file under your whole project. Each action in keel.json says what it takes, what it may touch, what it costs and what proves it. Out come typed clients for Python and TypeScript, agent tools, test data and docs." src=".github/readme/welcome.svg" width="100%">
 </picture>
 
 <p>
   <a href="LICENSE"><img alt="Licence: MIT" src="https://img.shields.io/badge/licence-MIT-5f5a51"></a>
 </p>
 
-One keel.json describes what a repository, tool or service exposes to other software and agents: types, tools, actions, capabilities, proofs and bindings.
+One keel.json describes what a repository, tool or service offers to other software and to AI agents: its types, tools, actions, rights and proofs.
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset=".github/readme/demo-dark.svg">
-  <img alt="Terminal recording: validate a manifest, print an action key, and generate types" src=".github/readme/demo-light.svg">
-</picture>
+## One file in, a whole kit out
 
-<sub>Recorded from the reference CLI on <code>examples/scanner.keel.json</code>.</sub>
+- **Turn an API you already have into tools for an AI agent.** `keel import openapi` reads an OpenAPI file; `keel gen` writes Python and TypeScript clients, MCP tool definitions (the format agents use to call tools), test data and docs from it. MCP tool lists go in too: `keel import mcp`.
+- **Say what a command may do before anyone runs it.** An action in `keel.json` names the files it reads, the files it writes, the rights it needs and a spending limit. [Loom](https://github.com/Egoushka/loom) runs that action, and [Weft](https://github.com/Egoushka/weft) holds it to those rights.
+- **Catch drift in CI.** `keel gen --check` fails when generated code no longer matches the contract, and names the file.
+- **Hand someone a contract they can check.** `keel sign` puts an Ed25519 signature on the manifest. Change one word and `keel verify` refuses it.
+- **Skip work that is already proved.** `keel action-key` turns an action and the content of its input files into one key. Same key, same work: a cache or a proof can be looked up by it.
+
+## From an OpenAPI file to a working client
+
+[examples/library/openapi.json](examples/library/openapi.json) describes a library with two calls: list books, borrow a book. From a checkout:
+
+```sh
+export PYTHONPATH=src
+python3 -m keel import openapi examples/library/openapi.json --name library --out /tmp/library.keel.json
+python3 -m keel gen /tmp/library.keel.json --out /tmp/library
+python3 examples/library/try_client.py /tmp/library
+```
+
+`gen` writes 24 files. The last line starts a small server and calls it through the generated client:
+
+```
+server got: GET /books?author=Austen
+[{'isbn': '9780141439600', 'title': 'Emma'}]
+server got: POST /loans
+{'isbn': '9780141439600', 'title': 'Emma'}
+server got: POST /loans
+error: keel.http.client_error 404 retryable: False
+```
+
+The same run wrote `mcp-tools.json`, where `list_books` is marked read-only and `borrow_book` is not, so an agent knows which call changes something.
+
+Now sign the contract, then change "Borrow one book" to "Borrow every book" in the signed file:
+
+```sh
+python3 -m keel keygen --out /tmp/library.key
+python3 -m keel sign /tmp/library.keel.json --key /tmp/library.key --out /tmp/library.signed.json
+python3 -m keel verify /tmp/library.signed.json
+sed -i.bak 's/Borrow one book/Borrow every book/' /tmp/library.signed.json
+python3 -m keel verify /tmp/library.signed.json   # fails: keel.invalid_digest
+```
 
 ## Quickstart
 
-Python 3.11 or later and git; the reference tooling uses only the standard library, so there is no install step.
+Python 3.11 or later and git. The tool uses only the standard library, so a checkout needs no install step.
 
 ```sh
 git clone --depth 1 https://github.com/Egoushka/keel
@@ -27,6 +62,13 @@ PYTHONPATH=src python3 -m keel validate examples/scanner.keel.json
 PYTHONPATH=src python3 -m keel action-key examples/scanner.keel.json --action test --root examples
 bash scripts/check.sh
 ```
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset=".github/readme/demo-dark.svg">
+  <img alt="Terminal recording: validate a manifest, print an action key, and generate types" src=".github/readme/demo-light.svg">
+</picture>
+
+<sub>Recorded from the reference CLI on <code>examples/scanner.keel.json</code>.</sub>
 
 ### Install a release
 
@@ -40,72 +82,11 @@ python3 -m pip install "$wheel"
 
 ## What it does
 
-**keel/v1** is a small, transport-neutral manifest for everything a repository, tool, or service exposes to the rest of a computing estate: types, tools, actions, artifacts, capabilities, proof obligations, bindings, and agent guidance.
+OpenAPI describes HTTP calls, MCP lists tools, and JSON Schema describes values. None of them says what a thing costs, what it may touch, which action makes which file, or what must be proved. A `keel.json` holds all of that for one project, next to the types and tools.
 
-One `keel.json` describes one independently versioned thing. Keep the file short enough to read; put long prose in linked docs.
+The command line tool checks the file, turns it into one normal form, and generates everything from that form. The same manifest always gives the same bytes, which is why `--check` and signatures work. There is no registry: a manifest is shared by URL or path, plus its digest.
 
-- Describes values with JSON Schema and declares callable tools with input/output types.
-- Declares actions with purity, effects, idempotency, inputs, outputs, toolchain, timeout, resource limits, capabilities and proof rules.
-- Computes deterministic content trees and normalized action keys, including declared environment bindings and dependency edges.
-- Imports OpenAPI and MCP specifications and exports OpenAPI 3.1 from HTTP bindings.
-- Generates deterministic maps, types, clients, mocks, CLIs, MCP tools, tests, docs, evals, forms and storage types from the manifest.
-- Signs and verifies manifests with Ed25519 over a canonical digest.
-
-## What it does not do
-
-- It is not an RPC framework, a package registry, or a new programming language.
-- It has no hosted registry service: a manifest is shared by URL or checkout path plus a digest.
-- It does not schedule or sandbox work itself; separate projects such as [Weft](https://github.com/Egoushka/weft) and [Loom](https://github.com/Egoushka/loom) consume manifests and execute actions.
-- The reference CLI requires Python 3.11+; generated code targets TypeScript, Python, Rust, C#, and Go.
-
-## Why
-
-OpenAPI describes HTTP endpoints. MCP lists callable tools. JSON Schema describes values. None of them says what a thing costs, what it may touch, which action produces which artifact, what must be proved, or how an agent should use it.
-
-Keel combines those pieces in one signed, content-addressed document and can wrap existing specs:
-
-- **transport-neutral**: CLI, HTTP/OpenAPI, MCP, WASM, native
-- **effect-aware**: purity, effects, idempotency, cacheability
-- **capability-aware**: declared requests, runtime grants intersected at execution
-- **proof-aware**: checks and signed records keyed by exact inputs
-- **agent-first**: descriptions, examples, evals, and a compact context pack source
-- **registry-free**: a URL or git path plus a digest is enough
-
-## Layout
-
-- [docs/spec.md](docs/spec.md) — normative `keel/v1` specification
-- [docs/ir-codegen.md](docs/ir-codegen.md) — typed IR, agent context, diagnostics, and code generation targets
-- [schemas/keel/v1/keel.schema.json](schemas/keel/v1/keel.schema.json) — JSON Schema 2020-12
-- [schemas/agent/v1/diagnostics.schema.json](schemas/agent/v1/diagnostics.schema.json) — structured feedback for agents
-- [examples/minimal.keel.json](examples/minimal.keel.json) — smallest complete manifest
-- [examples/scanner.keel.json](examples/scanner.keel.json) — tools, actions, capabilities, proofs, bindings
-- [src/keel/](src/keel/) — zero-dependency Python reference validator, importers, generators, and signing CLI
-- [tests/test_keel.py](tests/test_keel.py) — reference tooling tests (`scripts/check.sh`)
-
-## Reference CLI
-
-Python 3.11+ standard library only; no install step is required from a checkout:
-
-```bash
-PYTHONPATH=src python3 -m keel validate examples/scanner.keel.json --json
-PYTHONPATH=src python3 -m keel conformance examples/scanner.keel.json
-PYTHONPATH=src python3 -m keel action-key examples/scanner.keel.json --action test --root examples
-PYTHONPATH=src python3 -m keel ir examples/scanner.keel.json --digest
-PYTHONPATH=src python3 -m keel gen examples/scanner.keel.json --out generated --langs typescript,python
-PYTHONPATH=src python3 -m keel gen examples/scanner.keel.json --out generated --check
-PYTHONPATH=src python3 -m keel import openapi openapi.json --name my_api --out keel.json
-PYTHONPATH=src python3 -m keel import openapi openapi.json --name my_api --ops "METHOD /path,operationId" --out keel.json
-PYTHONPATH=src python3 -m keel import mcp tools.json --name my_tools --out keel.json
-PYTHONPATH=src python3 -m keel keygen --out signing.key
-PYTHONPATH=src python3 -m keel sign keel.json --key signing.key --out keel.signed.json
-PYTHONPATH=src python3 -m keel verify keel.signed.json
-```
-
-`gen` writes deterministic files and `--check` fails when the generated tree differs. Targets: `map`, `types`, `clients`, `mocks`, `cli`, `mcp`, `tests`, `docs`, `evals`, `forms`, `storage` (only with explicit `x-storage` annotations). Languages: `typescript`, `python`, `rust`, `csharp`, `go`. Generated Python types use `keel_types.py` to avoid shadowing the standard library `types` module.
-
-`import openapi` and `import mcp` lift operations/tools into Keel tools with typed input/output definitions and bindings. `import openapi --ops` filters to an allowlist of operationIds or `"METHOD /path"` keys, preserving parameter/body mappings and SSE response metadata. `export openapi` emits an OpenAPI 3.1 document from HTTP bindings with those fields restored. Generated TypeScript/Python HTTP clients enforce top-level `policy.http` (auth by logical secret name, timeout, idempotent retries, error mapping, and `allowTools`). Signing uses Ed25519 over `keel/v1/manifest\n<hex digest>` with base64url raw keys.
-
-## Conformance levels
+### How much to describe
 
 | Level | Adds | Useful for |
 |---|---|---|
@@ -115,12 +96,37 @@ PYTHONPATH=src python3 -m keel verify keel.signed.json
 | `verified` | proof action, manifest digest/signature | proof lookups instead of reruns |
 | `governed` | capabilities and `requires` | safe delegation to agents and workers |
 
-Levels are cumulative from `core`.
+Start at `core` and add a level when you need it. `keel validate` prints the level a file reaches.
 
-## Status
+## What it does not do
 
-Draft v1. Additive changes only within `v1`; breaking changes get a new major. The zero-dependency reference CLI lives in this repository under `src/keel/`. The separate [weft](https://github.com/Egoushka/weft) repository is an optional kernel that consumes manifests, and [loom](https://github.com/Egoushka/loom) runs their actions with content cache and signed proofs.
+- It does not run or sandbox anything. [Loom](https://github.com/Egoushka/loom) and [Weft](https://github.com/Egoushka/weft) do that.
+- It is not an RPC framework, a package registry or a programming language.
+- Full clients come in Python and TypeScript. Rust, C# and Go get types only.
+- `cli.json` is a table of commands taken from the manifest, not a finished program. It stays empty for a manifest imported from OpenAPI.
+
+## Where it is going
+
+| | State | Source |
+|---|---|---|
+| Actions from `keel.json` run with a cache and signed proofs | Works today | [Loom](https://github.com/Egoushka/loom) |
+| Weft reads a manifest itself, with no layer between | Planned | [Weft design notes](https://github.com/Egoushka/weft/blob/main/docs/design.md#manifest-relation) |
+| The agent map also answers who calls what and who owns which file | Idea | [docs/ir-codegen.md](docs/ir-codegen.md#agent-map-shape) leaves room for it |
+| Full clients for Rust, C# and Go | Idea | [docs/ir-codegen.md](docs/ir-codegen.md) generates their types today |
+
+The format is a draft of v1: changes inside v1 only add, and a breaking change gets a new major version.
+
+## Read more
+
+- [docs/cli.md](docs/cli.md): every command
+- [docs/spec.md](docs/spec.md): the `keel/v1` specification, and its [JSON Schema](schemas/keel/v1/keel.schema.json)
+- [docs/ir-codegen.md](docs/ir-codegen.md): what is generated, and how an agent should use it
+- [examples/minimal.keel.json](examples/minimal.keel.json), the smallest complete file, and [examples/scanner.keel.json](examples/scanner.keel.json), one that uses every level
 
 ## Help and feedback
 
 Questions, bug reports and ideas go to [issues](https://github.com/Egoushka/keel/issues). Paste the command you ran, the manifest if it is public, and the full output; the CLI's `--json` flag gives machine-readable diagnostics. There is no separate `doctor` command; run `scripts/check.sh` from a checkout or validate a manifest with `--json` as a diagnostic.
+
+## Licence
+
+[MIT](LICENSE)
