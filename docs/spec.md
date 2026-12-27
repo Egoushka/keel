@@ -233,7 +233,7 @@ Signatures prove who published a manifest, not that its commands are safe.
 
 ### Model cards, traces and blocks
 
-Three companion contracts share the same `provenance` envelope and Ed25519
+Five companion contracts share the same `provenance` envelope and Ed25519
 domain separation:
 
 - `model-card/v1` (`schemas/keel/v1/model-card.schema.json`) holds `role`,
@@ -251,8 +251,24 @@ domain separation:
   `output`), optional `properties` (id, statement, optional host `check`),
   `consumers`, `implementations` (language, entrypoint, optional digest and
   URI), `privacy` and `provenance`.
+- `part/v1` (`schemas/keel/v1/part.schema.json`) records one admitted
+  implementation of a `block/v1` contract: `contract` (`id`, `digest`,
+  `interface`, optional `types`, `purity`, `effects`), `implementation`
+  (language, entrypoint, digest, optional source/files/URI), `admission`
+  (`record`, `admitted: true`, `behaviour_fingerprint`, `record_digest`,
+  optional `sandbox` and `probes`), optional `links` (for example brickyard
+  file/line/qname bindings), `privacy` and `provenance`.
+- `shelf/v1` (`schemas/keel/v1/shelf.schema.json`) composes admitted parts:
+  `ports` (`input` and `output` types), ordered `steps` (`id`, `part`,
+  `digest` binding the exact part record, `input` referencing `$input` or an
+  earlier step), final `output` reference, `purity` and declared `effects`
+  (the union of the parts used), `examples` (`input` to expected `output`),
+  optional executable `properties`, `consumers`, `privacy` and `provenance`.
+  Step references MUST resolve to earlier steps, so cycles are rejected at
+  validation time. Cross-part type, effect and admission checks belong to a
+  shelf resolver because they need the referenced part records.
 
-`keel contract validate|digest|sign|verify` operates on any of the three
+`keel contract validate|digest|sign|verify` operates on any of the five
 contracts; the kind is inferred from the `keel` field. Model cards and traces
 are the signed inputs to Foundry training and Sentinel promotion. A block's
 `provenance.digest` is the content hash of its contract; its behaviour

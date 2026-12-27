@@ -1,0 +1,48 @@
+{
+  "keel": "part/v1",
+  "id": "part:workspace/word-count",
+  "name": "word-count",
+  "version": "0.1.0",
+  "summary": "Admitted pure-Python implementation of the word-count block.",
+  "contract": {
+    "id": "block:workspace/word-count",
+    "digest": "sha256:0e7f51a6f07e982247d94b2fd65382b7a0a7e59c8d902905f3e7f9a7543eacef",
+    "interface": { "input": "string", "output": "integer" },
+    "purity": "pure",
+    "effects": []
+  },
+  "implementation": {
+    "language": "python",
+    "entrypoint": "word_count.word_count",
+    "digest": "sha256:9aa164300c096ab9b2fa5d2fba6ee9cf3fc3d5875d3077046855f38e7955e27c",
+    "source": "word_count.py",
+    "files": ["word_count.py"]
+  },
+  "admission": {
+    "record": "block-admission/v0",
+    "admitted": true,
+    "behaviour_fingerprint": "sha256:e520f56996c35138cbe4ffdf1f18743cdf7ec638859d79c5d89faae9b50909e1",
+    "record_digest": "sha256:2d3c002796b7e7ba3619f000c45a6bd06711a0263bdac337136e40d520cb4aef",
+    "sandbox": {
+      "requested": "required",
+      "backend": "landlock",
+      "enforced": true,
+      "abi": 8
+    },
+    "probes": {
+      "set": "string/default-v0",
+      "digest": "sha256:2427065e12987c4931f5521c23fd30a45cc132bb1c7c664ef763c78be5ff1702",
+      "count": 15
+    }
+  },
+  "links": [
+    {
+      "kind": "brickyard",
+      "repo": "workspace",
+      "file": "records/research/verified-blocks-2026-12/word-count/word_count.py",
+      "line": 1,
+      "endLine": 4,
+      "qname": "word_count"
+    }
+  ]
+}
