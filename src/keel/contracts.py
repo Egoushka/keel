@@ -749,7 +749,7 @@ def _validate_part(document: Any) -> list[str]:
     v.string(document, "id", "", pattern=URI_RE)
     v.string(document, "name", "", pattern=NAME_RE)
     v.string(document, "version", "", pattern=VERSION_RE)
-    v.string(document, "summary", "", max_len=240)
+    v.string(document, "summary", "", max_len=240)  # derive: part/v1 summary cap (240 chars), aligned with schemas/keel/v1/part.schema.json
     v.string(document, "description", "", required=False)
 
     contract = v.object(document, "contract", "")
@@ -939,7 +939,7 @@ def _validate_shelf(document: Any) -> list[str]:
     v.string(document, "id", "", pattern=URI_RE)
     v.string(document, "name", "", pattern=NAME_RE)
     v.string(document, "version", "", pattern=VERSION_RE)
-    v.string(document, "summary", "", max_len=240)
+    v.string(document, "summary", "", max_len=240)  # derive: shelf/v1 summary cap (240 chars), aligned with schemas/keel/v1/shelf.schema.json
     v.string(document, "intent", "")
 
     declared_types: set[str] = set()
