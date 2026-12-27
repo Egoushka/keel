@@ -1656,14 +1656,20 @@ class ContractTests(unittest.TestCase):
         card = load_example("model-card.json")
         trace = load_example("trace.json")
         block = load_example("block.json")
+        part = load_example("part.json")
+        shelf = load_example("shelf.json")
         self.assertEqual(validate_contract(card), [])
         self.assertEqual(validate_contract(trace), [])
         self.assertEqual(validate_contract(block), [])
+        self.assertEqual(validate_contract(part), [])
+        self.assertEqual(validate_contract(shelf), [])
         self.assertEqual(contract_kind(card), "model-card")
         self.assertEqual(contract_kind(trace), "trace")
         self.assertEqual(contract_kind(block), "block")
+        self.assertEqual(contract_kind(part), "part")
+        self.assertEqual(contract_kind(shelf), "shelf")
         self.assertEqual(validate_contract({"keel": "v1"}), [
-            "keel: must be 'model-card/v1', 'trace/v1', 'block/v1'"
+            "keel: must be 'model-card/v1', 'trace/v1', 'block/v1', 'part/v1', 'shelf/v1'"
         ])
         self.assertEqual(
             validate_contract(trace, "model-card")[0],
@@ -1765,6 +1771,69 @@ class ContractTests(unittest.TestCase):
         self.assertFalse(verify_contract(signed, "model-card")["ok"])
         with self.assertRaises(ValueError):
             sign_contract("block", load_example("trace.json"), seed)
+
+    def test_part_rejects_bad_fields(self) -> None:
+        base = load_example("part.json")
+        cases = [
+            (lambda d: d.update({"keel": "part/v2"}), "keel"),
+            (lambda d: d.pop("contract"), "contract"),
+            (lambda d: d["contract"].update({"digest": "sha256:abc"}), "contract.digest"),
+            (lambda d: d["contract"].update({"purity": "pure", "effects": ["fs.read"]}), "pure parts must declare no effects"),
+            (lambda d: d["contract"].update({"purity": "read", "effects": ["fs.write"]}), "read parts may only declare read effects"),
+            (lambda d: d["contract"].update({"purity": "read", "effects": ["fs.read", "fs.read"]}), "duplicates"),
+            (lambda d: d["contract"]["interface"].pop("input"), "contract.interface.input"),
+            (lambda d: d["contract"]["interface"].update({"input": "Missing"}), "unknown type"),
+            (lambda d: d["implementation"].update({"digest": "sha256:abc"}), "implementation.digest"),
+            (lambda d: d["implementation"].pop("entrypoint"), "implementation"),
+            (lambda d: d["admission"].update({"admitted": False}), "must be true"),
+            (lambda d: d["admission"].pop("behaviour_fingerprint"), "admission"),
+            (lambda d: d["admission"]["sandbox"].update({"abi": -1}), "abi"),
+            (lambda d: d.update({"extra": 1}), "unknown field"),
+            (lambda d: d.update({"summary": "x" * 241}), "at most 240 characters"),
+        ]
+        for mutate, needle in cases:
+            document = copy.deepcopy(base)
+            mutate(document)
+            errors = validate_contract(document)
+            self.assertTrue(any(needle in error for error in errors), (needle, errors))
+
+    def test_shelf_rejects_bad_fields(self) -> None:
+        base = load_example("shelf.json")
+        cases = [
+            (lambda d: d.update({"purity": "magic"}), "purity"),
+            (lambda d: d["effects"].append("fs.read"), "pure shelves must declare no effects"),
+            (lambda d: d.update({"purity": "read", "effects": ["fs.write"]}), "read shelves may only declare read effects"),
+            (lambda d: d.update({"steps": []}), "steps"),
+            (lambda d: d["steps"].append(dict(d["steps"][0])), "duplicate step id"),
+            (lambda d: d["steps"][0].update({"input": "$later"}), "earlier step"),
+            (lambda d: d["steps"][0].update({"input": "count"}), "input"),
+            (lambda d: d.update({"output": "$missing"}), "output"),
+            (lambda d: d["ports"].update({"input": "Missing"}), "unknown type"),
+            (lambda d: d.update({"examples": []}), "examples"),
+            (lambda d: d["steps"][0].update({"digest": "sha256:abc"}), "digest"),
+            (lambda d: d["steps"][0].pop("part"), "part"),
+            (lambda d: d.update({"extra": 1}), "unknown field"),
+        ]
+        for mutate, needle in cases:
+            document = copy.deepcopy(base)
+            mutate(document)
+            errors = validate_contract(document)
+            self.assertTrue(any(needle in error for error in errors), (needle, errors))
+
+    def test_part_and_shelf_sign_with_domain_separation(self) -> None:
+        seed = seed_from_text(keygen()["seedHex"])
+        part = load_example("part.json")
+        shelf = load_example("shelf.json")
+        for kind, doc in (("part", part), ("shelf", shelf)):
+            digest = contract_digest(kind, doc)
+            signed = sign_contract(kind, doc, seed, publisher="local", signed_at="2026-12-27T12:00:00Z")
+            self.assertEqual(validate_contract(signed), [])
+            self.assertEqual(contract_digest(kind, signed), digest)
+            self.assertEqual(verify_contract(signed)["kind"], kind)
+        with self.assertRaises(ValueError):
+            sign_contract("part", shelf, seed)
+        with self.assertRaises(ValueError):
+            sign_contract("shelf", part, seed)
 
     def test_sign_tamper_and_cross_kind_rejection(self) -> None:
         seed = seed_from_text(keygen()["seedHex"])

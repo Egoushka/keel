@@ -1,0 +1,31 @@
+{
+  "keel": "shelf/v1",
+  "id": "shelf:workspace/word-count",
+  "name": "word-count",
+  "version": "0.1.0",
+  "summary": "Count whitespace-separated words in a string as a one-step shelf.",
+  "intent": "Compose the admitted word-count part without exposing any internal wiring.",
+  "ports": { "input": "string", "output": "integer" },
+  "steps": [
+    {
+      "id": "count",
+      "part": "part:workspace/word-count",
+      "digest": "sha256:a41c456daf2a56154973285e8df0dd35d8784d60876cff0fecbf624b3ba7efdd",
+      "input": "$input"
+    }
+  ],
+  "output": "$count",
+  "purity": "pure",
+  "effects": [],
+  "examples": [
+    { "name": "empty", "input": "", "output": 0 },
+    { "name": "words", "input": "a  b\nc", "output": 3 }
+  ],
+  "properties": [
+    {
+      "id": "nonnegative",
+      "statement": "The output is never negative.",
+      "check": "output >= 0"
+    }
+  ]
+}
